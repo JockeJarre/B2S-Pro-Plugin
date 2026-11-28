@@ -4,6 +4,7 @@
 // (B2S Pro Server). Defaults and clamps follow the reference line by line.
 
 #include "B2SProData.h"
+#include "B2SProPath.h"
 
 #include <algorithm>
 #include <charconv>
@@ -282,6 +283,11 @@ B2SProBulbData::B2SProBulbData(const tinyxml2::XMLElement& node)
    pivotStrikeDirection = ReadTrimmed(node, "PivotStrikeDirection") == "-1" ? -1 : 1;
    ReadInt(node, "PivotTriggerType", pivotTriggerType);
    ReadInt(node, "PivotTriggerID", pivotTriggerId);
+   // Positions (B2S Pro only; absent attribute = unchanged pivot)
+   ReadInt(node, "PivotPositions", pivotPositions);
+   ReadInt(node, "PivotPositionStart", pivotPositionStart);
+   pivotPositionDirection = ReadTrimmed(node, "PivotPositionDirection") == "-1" ? -1 : 1;
+   pivotPositionArc = ReadTrimmed(node, "PivotPositionArc") == "1";
 
    physicsBall = IsOne(node, "PhysicsBall");
    physicsFlipperName = ReadTrimmed(node, "PhysicsFlipperName");
@@ -417,6 +423,21 @@ B2SProBulbData::B2SProBulbData(const tinyxml2::XMLElement& node)
       ReadFloat(node, "PhysicsLauncherRandomAngle", physicsLauncher.randomAngle);
       ReadFloat(node, "PhysicsLauncherRandomStrength", physicsLauncher.randomStrength);
       ReadFloat(node, "PhysicsLauncherCaptureRadius", physicsLauncher.captureRadius);
+      // Optional second launcher (absent attribute = one launcher, unchanged). Fixed spot.
+      if (IsOne(node, "PhysicsLauncher2Enabled"))
+      {
+         hasPhysicsLauncher2 = true;
+         physicsLauncher2.origin = physicsLauncher.origin;
+         ReadInt(node, "PhysicsLauncher2TriggerType", physicsLauncher2.triggerType);
+         ReadInt(node, "PhysicsLauncher2TriggerID", physicsLauncher2.triggerId);
+         ReadFloat(node, "PhysicsLauncher2X", physicsLauncher2.origin.x);
+         ReadFloat(node, "PhysicsLauncher2Y", physicsLauncher2.origin.y);
+         ReadFloat(node, "PhysicsLauncher2Angle", physicsLauncher2.angle);
+         ReadFloat(node, "PhysicsLauncher2Strength", physicsLauncher2.strength);
+         ReadFloat(node, "PhysicsLauncher2RandomAngle", physicsLauncher2.randomAngle);
+         ReadFloat(node, "PhysicsLauncher2RandomStrength", physicsLauncher2.randomStrength);
+         ReadFloat(node, "PhysicsLauncher2CaptureRadius", physicsLauncher2.captureRadius);
+      }
    }
    if (physicsBoundaryPaths.empty() && physicsFloorPoints.size() >= 2)
       physicsBoundaryPaths.push_back(physicsFloorPoints);
@@ -556,6 +577,10 @@ B2SProBulbData::B2SProBulbData(const tinyxml2::XMLElement& node)
    clampId("MotionPathResumeLampID", motionPathResumeLampId);
    clampId("MotionPathResumeSolenoidID", motionPathResumeSolenoidId);
    clampId("MotionPathRemoveSwitchID", motionPathRemoveSwitchId);
+
+   // B2S Pro Path Animation: only for an image snippet that has no other movement (formBackglass.LoadB2SData)
+   if (isImageSnippit && !nativeRotation && !pivotAnimation && motionPathPoints.size() < 2)
+      pathAnim = ProPathSettings::ReadFrom(node);
 }
 
 }

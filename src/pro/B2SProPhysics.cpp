@@ -203,6 +203,14 @@ B2SProPhysics::B2SProPhysics(B2STable& table, B2SProMotionSystem& motion)
             ball.launcher = pro.physicsLauncher;
             ball.launcher.captureRadius = std::max(5.f, pro.physicsLauncher.captureRadius);
             ball.launcherHolding = true;
+            // A second launcher only exists alongside the first; fixed spot
+            if (pro.hasPhysicsLauncher2)
+            {
+               ball.hasLauncher2 = true;
+               ball.launcher2 = pro.physicsLauncher2;
+               ball.launcher2.captureRadius = std::max(5.f, pro.physicsLauncher2.captureRadius);
+               ball.launcher2.followPivot = false;
+            }
          }
          const size_t index = m_balls.size();
          m_ballByBulb[bulb] = index;
@@ -210,6 +218,13 @@ B2SProPhysics::B2SProPhysics(B2STable& table, B2SProMotionSystem& motion)
          {
             const int type = ball.launcher.triggerType == 2 ? 2 : ball.launcher.triggerType == 5 ? 5 : ball.launcher.triggerType == 3 ? 3 : 1;
             m_launchers[{ type, ball.launcher.triggerId }].balls.push_back(index);
+         }
+         if (ball.hasLauncher2 && ball.launcher2.triggerId > 0)
+         {
+            const int type = ball.launcher2.triggerType == 2 ? 2 : ball.launcher2.triggerType == 5 ? 5 : ball.launcher2.triggerType == 3 ? 3 : 1;
+            vector<size_t>& routed = m_launchers[{ type, ball.launcher2.triggerId }].balls;
+            if (std::find(routed.begin(), routed.end(), index) == routed.end())
+               routed.push_back(index);
          }
          m_balls.push_back(std::move(ball));
       }
@@ -551,7 +566,7 @@ void B2SProPhysics::PollLaunchers(B2SServer* server)
       for (size_t index : route.balls)
       {
          Advance(server); // SynchronizePhysics
-         Launch(m_balls[index]);
+         Launch(m_balls[index], key.first, key.second);
       }
    }
 }
@@ -572,18 +587,27 @@ void B2SProPhysics::Start(Ball& ball)
    StartClock();
 }
 
-void B2SProPhysics::Launch(Ball& ball)
+static int LauncherRouteType(int triggerType) { return triggerType == 2 ? 2 : triggerType == 5 ? 5 : triggerType == 3 ? 3 : 1; }
+
+const ProLauncher& B2SProPhysics::HoldingLauncher(const Ball& ball) { return ball.heldBySecond && ball.hasLauncher2 ? ball.launcher2 : ball.launcher; }
+
+// triggerType/triggerId name the trigger that fired (0 = any). With two launchers only the
+// one holding the ball fires, and only on its own trigger.
+void B2SProPhysics::Launch(Ball& ball, int triggerType, int triggerId)
 {
    if (!ball.hasLauncher || !ball.launcherArmed)
       return;
+   const ProLauncher& held = HoldingLauncher(ball);
+   if (ball.hasLauncher2 && triggerId > 0 && (LauncherRouteType(held.triggerType) != LauncherRouteType(triggerType) || held.triggerId != triggerId))
+      return;
    std::uniform_real_distribution<double> unit(0.0, 1.0);
-   const float randomAngleOffset = static_cast<float>((unit(m_launcherRandom) * 2.0 - 1.0) * ball.launcher.randomAngle);
-   const float randomStrengthFactor = 1.f + static_cast<float>((unit(m_launcherRandom) * 2.0 - 1.0) * ball.launcher.randomStrength / 100.0);
+   const float randomAngleOffset = static_cast<float>((unit(m_launcherRandom) * 2.0 - 1.0) * held.randomAngle);
+   const float randomStrengthFactor = 1.f + static_cast<float>((unit(m_launcherRandom) * 2.0 - 1.0) * held.randomStrength / 100.0);
    ProPoint origin;
    float angle = 0.f;
-   GetLauncherPose(ball, origin, angle);
+   GetLauncherPose(ball, held, origin, angle);
    const double radians = (angle + randomAngleOffset) * kPi / 180.0;
-   const float launchStrength = std::max(0.f, ball.launcher.strength * randomStrengthFactor);
+   const float launchStrength = std::max(0.f, held.strength * randomStrengthFactor);
    ball.center = origin;
    m_motion.SetMotionPathPosition(*ball.bulb, origin);
    ball.velocity = { static_cast<float>(std::cos(radians)) * launchStrength, static_cast<float>(std::sin(radians)) * launchStrength };
@@ -707,7 +731,7 @@ void B2SProPhysics::StepPhysics(Ball& ball, float elapsed, B2SBulb* flipper, flo
    {
       ProPoint hold;
       float angle = 0.f;
-      GetLauncherPose(ball, hold, angle);
+      GetLauncherPose(ball, HoldingLauncher(ball), hold, angle);
       ball.center = hold;
       ball.velocity = {};
       return;
@@ -796,11 +820,11 @@ void B2SProPhysics::StepPhysics(Ball& ball, float elapsed, B2SBulb* flipper, flo
 
 ProRect B2SProPhysics::PivotBounds(const B2SBulb& pivot) { return CurrentRect(pivot); }
 
-void B2SProPhysics::GetLauncherPose(const Ball& ball, ProPoint& origin, float& angle) const
+void B2SProPhysics::GetLauncherPose(const Ball& ball, const ProLauncher& which, ProPoint& origin, float& angle) const
 {
-   origin = ball.launcher.origin;
-   angle = ball.launcher.angle;
-   if (!ball.launcher.followPivot)
+   origin = which.origin;
+   angle = which.angle;
+   if (!which.followPivot)
       return;
    const B2SBulb* pivot = FindPivot(ball.flipperName);
    if (pivot == nullptr)
@@ -822,20 +846,42 @@ void B2SProPhysics::CheckLauncherCapture(Ball& ball, ProPoint& center)
 {
    if (!ball.hasLauncher || ball.launcherArmed)
       return;
-   ProPoint origin;
-   float angle = 0.f;
-   GetLauncherPose(ball, origin, angle);
-   const float radius = ball.launcher.captureRadius;
-   const float dx = center.x - origin.x, dy = center.y - origin.y;
-   const bool inside = dx * dx + dy * dy <= radius * radius;
-   if (!ball.launcherExitedCapture)
-      ball.launcherExitedCapture = !inside;
-   else if (inside)
+   const auto insideCapture = [&center](const ProLauncher& which, ProPoint origin)
+   {
+      const float radius = which.captureRadius;
+      const float dx = center.x - origin.x, dy = center.y - origin.y;
+      return dx * dx + dy * dy <= radius * radius;
+   };
+   const auto captureAt = [&ball, &center](ProPoint origin)
    {
       center = origin;
       ball.velocity = {};
       ball.launcherArmed = true;
       ball.launcherHolding = true;
+   };
+   // The launcher that last held the ball must be left before it can catch it again
+   ProPoint origin;
+   float angle = 0.f;
+   const ProLauncher& held = HoldingLauncher(ball);
+   GetLauncherPose(ball, held, origin, angle);
+   const bool inside = insideCapture(held, origin);
+   if (!ball.launcherExitedCapture)
+      ball.launcherExitedCapture = !inside;
+   else if (inside)
+   {
+      captureAt(origin);
+      return;
+   }
+   // The other launcher catches the ball as soon as it enters its circle
+   if (!ball.hasLauncher2)
+      return;
+   const ProLauncher& other = ball.heldBySecond ? ball.launcher : ball.launcher2;
+   GetLauncherPose(ball, other, origin, angle);
+   if (insideCapture(other, origin))
+   {
+      ball.heldBySecond = !ball.heldBySecond;
+      ball.launcherExitedCapture = false;
+      captureAt(origin);
    }
 }
 
