@@ -10,6 +10,7 @@
 #include "tinyxml2/tinyxml2.h"
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -162,6 +163,22 @@ struct ProBulbRuntime
    std::function<void()> romUpdater = []() { };
    bool started = false;
 
+   // Pivot Positions (B2SPictureBox.SetPivotPositionTrigger): a disc that turns forward to
+   // position k + 1 when trigger id positionFirstId + k turns on. 0 = not used.
+   int positionCount = 0;
+   int positionFirstId = 0;
+   int positionDirection = 1; // 1 clockwise, -1 counter-clockwise
+   int positionCurrent = 0;
+   float positionAngle = 0.f;
+   // Arc: first id at positionArcStart, last at positionArcEnd, straight moves either way
+   bool positionArc = false;
+   float positionArcStart = 0.f;
+   float positionArcEnd = 0.f;
+   std::vector<float> positionRomValues;
+   std::vector<float> positionLastRomValues;
+   std::vector<uint64_t> positionScriptStamps;
+   std::vector<std::function<void()>> positionUpdaters;
+
    // Physics pivot (B2SPictureBox physics members)
    bool physicsPivot = false; // Advanced in the physics steps (B2SData.IsPhysicsPivot)
    bool physicsMoving = false; // physicsPivotMoving
@@ -175,7 +192,16 @@ struct ProBulbRuntime
    vector<ProPoint> collisionContour; // PhysicsCollisionContour (mask pixel coordinates)
    int collisionMaskW = 0;
    int collisionMaskH = 0;
+
+   // Path Animation (pro/B2SProPath): the snippet follows its path (motion.x/y/w/h) and, when it
+   // turns with the path, is drawn turned by pathAngle; a magnet rider is moved by its carrier
+   bool pathAnim = false;
+   float pathAngle = 0.f;   // PathAnimAngle (degrees, image space)
+   bool pathTurned = false; // PathAnimTransformed
+   bool pathRider = false;  // IsPathMagnetRider
 };
+
+struct ProPathSettings;
 
 struct B2SProBulbData
 {
@@ -249,6 +275,10 @@ struct B2SProBulbData
    int pivotStrikeDirection = 1; // 1 clockwise, -1 counter-clockwise
    int pivotTriggerType = 1;
    int pivotTriggerId = 0;
+   int pivotPositions = 0; // PivotPositions: 0 = normal pivot, 2..360 = turning disc
+   int pivotPositionStart = 1; // PivotPositionStart: position the artwork shows (1-based)
+   int pivotPositionDirection = 1; // PivotPositionDirection: 1 clockwise, -1 counter-clockwise
+   bool pivotPositionArc = false; // PivotPositionArc="1": positions spread from the down angle to the up angle
    float pivotRandomStrength = 0.f;
 
    // Physics ball
@@ -267,6 +297,8 @@ struct B2SProBulbData
    vector<ProSwitchZone> physicsSwitchZones;
    bool hasPhysicsLauncher = false;
    ProLauncher physicsLauncher;
+   bool hasPhysicsLauncher2 = false; // optional second launcher on the same ball (PhysicsLauncher2*)
+   ProLauncher physicsLauncher2;
    vector<uint8_t> physicsSelectionMaskPng; // PhysicsSelectionMaskData (PNG, alpha is the mask)
 
    // Motion path
@@ -318,6 +350,9 @@ struct B2SProBulbData
    int dynamicDarkAreaLift = 0;
    int dynamicTransmissionContrast = 140;
    int dynamicLightTemperature = 4000;
+
+   // Path Animation (PathAnim="1"), only on an image snippet without other movement
+   std::shared_ptr<const ProPathSettings> pathAnim;
 };
 
 // Parse helpers shared by the B2S Pro readers (invariant culture, tolerant like Single/Integer.TryParse)

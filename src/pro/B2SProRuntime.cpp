@@ -133,6 +133,40 @@ B2SProRuntime::B2SProRuntime(B2STable& table)
                   m_pivotTargets[upKey] = index;
                }
             }
+            else if (pro.pivotPositions >= 2 && (pro.pivotTriggerType == 1 || pro.pivotTriggerType == 2 || pro.pivotTriggerType == 3 || pro.pivotTriggerType == 5))
+            {
+               // B2SData.RegisterPivotPositions: ids first .. first + count - 1, one per position
+               if (pro.pivotTriggerId > 0)
+               {
+                  rt.pivotRotation = true;
+                  rt.nativeRotation = true;
+                  rt.moveDuration = std::clamp(pro.pivotDuration, 10, 5000);
+                  rt.automaticOscillation = false;
+                  rt.triggerReverse = false;
+                  rt.positionCount = std::min(360, pro.pivotPositions);
+                  rt.positionFirstId = pro.pivotTriggerId;
+                  rt.positionDirection = pro.pivotPositionDirection < 0 ? -1 : 1;
+                  rt.positionArc = pro.pivotPositionArc;
+                  rt.positionArcStart = pro.pivotDownAngle;
+                  rt.positionArcEnd = pro.pivotUpAngle;
+                  // InitializePivotPositions: start at the drawn position, unturned
+                  rt.positionCurrent = std::clamp(pro.pivotPositionStart - 1, 0, rt.positionCount - 1);
+                  rt.positionAngle = 0.f;
+                  rt.angle = 0.f;
+                  rt.positionRomValues.assign(rt.positionCount, -1.f);
+                  rt.positionLastRomValues.assign(rt.positionCount, -1.f);
+                  rt.positionScriptStamps.assign(rt.positionCount, 0);
+                  rt.triggerIsPivot = true;
+                  rt.triggerId = pro.pivotTriggerId;
+                  switch (pro.pivotTriggerType)
+                  {
+                  case 5: rt.triggerRomIdType = static_cast<int>(B2SRomIDType::Switch); break;
+                  case 1: rt.triggerRomIdType = static_cast<int>(B2SRomIDType::Solenoid); break;
+                  case 2: rt.triggerRomIdType = static_cast<int>(B2SRomIDType::Lamp); break;
+                  default: rt.triggerFromScript = true; break; // PivotB2SIDs: B2SSetData lamp-id writes
+                  }
+               }
+            }
             else if (pro.pivotTriggerType == 4 || pro.pivotTriggerId > 0)
             {
                // B2SData.RegisterPivotTrigger
@@ -169,6 +203,11 @@ B2SProRuntime::B2SProRuntime(B2STable& table)
    m_physics = std::make_unique<B2SProPhysics>(table, *m_motion);
    m_motion->activateGravityDrop = [this](B2SBulb& bulb) { return m_physics->ActivateGravityDrop(bulb); };
    m_motion->deactivateGravityDrop = [this](B2SBulb& bulb) { m_physics->DeactivateGravityDrop(bulb); };
+   // Path Animation snippets (B2SData.PathAnimPictures); a carried physics ball is held and released
+   // through the same gravity hand-off (B2SData.HoldPhysicsBall / ReleasePhysicsBall)
+   m_path = std::make_unique<B2SProPathSystem>(table, *m_motion);
+   m_path->holdPhysicsBall = [this](B2SBulb& bulb) { m_physics->DeactivateGravityDrop(bulb); };
+   m_path->releasePhysicsBall = [this](B2SBulb& bulb) { m_physics->ActivateGravityDrop(bulb); };
 
    // Startup visibility (ShowStartupImages / ShowStartupSnippits run after the registrations): a picture
    // with InitialState 1 is shown, the others keep the state the registrations gave them
@@ -212,11 +251,20 @@ void B2SProRuntime::BindTriggers(const Resolver& resolver)
             continue;
          ProBulbRuntime& rt = bulb->m_pro->rt;
          rt.romUpdater = []() { };
-         if (rt.triggerRomIdType != 0 && rt.triggerId > 0)
+         rt.positionUpdaters.clear();
+         if (rt.positionCount >= 2)
+         {
+            // One ROM reader per position (the value vectors were sized at registration)
+            if (rt.triggerRomIdType != 0)
+               for (int k = 0; k < rt.positionCount; k++)
+                  rt.positionUpdaters.push_back(resolver(static_cast<B2SRomIDType>(rt.triggerRomIdType), rt.positionFirstId + k, &rt.positionRomValues[k]));
+         }
+         else if (rt.triggerRomIdType != 0 && rt.triggerId > 0)
             rt.romUpdater = resolver(static_cast<B2SRomIDType>(rt.triggerRomIdType), rt.triggerId, &rt.romValue);
       }
    m_motion->BindTriggers(resolver);
    m_physics->BindTriggers(resolver);
+   m_path->BindTriggers(resolver);
 }
 
 void B2SProRuntime::ProcessNamedCommands(B2SServer* server)
@@ -240,12 +288,90 @@ void B2SProRuntime::ProcessNamedCommands(B2SServer* server)
    }
 }
 
+// B2SPictureBox.SetPivotPositionTrigger: only a position turning on moves the disc, always forward;
+// the same position reported again does not move it
+static void ProSetPivotPositionOn(ProBulbRuntime& rt, int index)
+{
+   if (rt.positionCount < 2 || index < 0 || index >= rt.positionCount)
+      return;
+   if (rt.positionArc)
+   {
+      // Arc: straight to the position, either way
+      rt.positionCurrent = index;
+      rt.positionAngle = rt.positionArcStart + (rt.positionArcEnd - rt.positionArcStart) * static_cast<float>(index) / static_cast<float>(rt.positionCount - 1);
+      ProSetPivotRotationTarget(rt, rt.positionAngle, rt.moveDuration);
+      return;
+   }
+   const int forward = ((index - rt.positionCurrent) % rt.positionCount + rt.positionCount) % rt.positionCount;
+   if (forward == 0)
+      return;
+   rt.positionCurrent = index;
+   // Keep the running angle small; whole turns look the same
+   if (std::abs(rt.positionAngle) >= 3600.f)
+   {
+      const float turns = std::trunc(rt.positionAngle / 360.f) * 360.f;
+      rt.positionAngle -= turns;
+      rt.angle -= turns;
+   }
+   rt.positionAngle += (rt.positionDirection < 0 ? -1.f : 1.f) * static_cast<float>(forward) * 360.f / static_cast<float>(rt.positionCount);
+   ProSetPivotRotationTarget(rt, rt.positionAngle, rt.moveDuration);
+}
+
+// The same change reports as PollTrigger, once per position id
+static void PollPositionTriggers(B2SServer* server, ProBulbRuntime& rt)
+{
+   const bool isSwitch = rt.triggerRomIdType == static_cast<int>(B2SRomIDType::Switch);
+   if (rt.triggerRomIdType != 0)
+   {
+      for (int k = 0; k < rt.positionCount && k < static_cast<int>(rt.positionUpdaters.size()); k++)
+      {
+         rt.positionUpdaters[k]();
+         const float value = rt.positionRomValues[k];
+         if (value < 0.f)
+            continue;
+         const bool on = isSwitch ? value > 0.f : value >= 0.5f;
+         const float last = rt.positionLastRomValues[k];
+         const bool wasKnown = last >= 0.f;
+         const bool wasOn = wasKnown && (isSwitch ? last > 0.f : last >= 0.5f);
+         rt.positionLastRomValues[k] = value;
+         if (on && (!wasKnown || !wasOn))
+            ProSetPivotPositionOn(rt, k);
+      }
+   }
+   if (rt.triggerFromScript && server != nullptr)
+   {
+      // Several ids can change between two frames (for example two writes while the table starts).
+      // The stamps count every write, so apply them in the order the script wrote them, like the
+      // Server, which handles each B2SSetData call as it comes.
+      std::vector<std::pair<uint64_t, int>> turnedOn;
+      for (int k = 0; k < rt.positionCount; k++)
+      {
+         float value = 0.f;
+         uint64_t stamp = 0;
+         if (server->GetScriptedLampState(rt.positionFirstId + k, value, &stamp) && stamp != rt.positionScriptStamps[k])
+         {
+            rt.positionScriptStamps[k] = stamp;
+            if (static_cast<int>(value) != 0)
+               turnedOn.emplace_back(stamp, k);
+         }
+      }
+      std::sort(turnedOn.begin(), turnedOn.end());
+      for (const auto& [stamp, k] : turnedOn)
+         ProSetPivotPositionOn(rt, k);
+   }
+}
+
 void B2SProRuntime::PollTrigger(B2SServer* server, B2SBulb& bulb)
 {
    B2SProBulbData& pro = *bulb.m_pro;
    ProBulbRuntime& rt = pro.rt;
    if (rt.triggerRomIdType == 0 && !rt.triggerFromScript)
       return;
+   if (rt.positionCount >= 2)
+   {
+      PollPositionTriggers(server, rt);
+      return;
+   }
    // Visibility routes skip pictures whose group an animation locks; pivot routes do not check locks
    const bool locked = !rt.triggerIsPivot && server != nullptr && !pro.name.empty() && server->IsIlluminationLocked(pro.name);
    const bool isSwitch = rt.triggerRomIdType == static_cast<int>(B2SRomIDType::Switch);
@@ -343,6 +469,9 @@ void B2SProRuntime::Update(B2SServer* server, const vector<std::unique_ptr<B2SBu
       }
       ProAdvanceMotion(rt, pro, elapsedMs);
    }
+   // Path Animation runs on the backglass only
+   if (&bulbs == &m_table.m_backglassIlluminations)
+      m_path->Update(server, elapsedS);
    m_motion->Update(bulbs, elapsedS);
    m_physics->Advance(server);
 }

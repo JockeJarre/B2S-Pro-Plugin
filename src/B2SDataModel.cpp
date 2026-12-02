@@ -50,6 +50,40 @@ static int GetIntAttribute(const tinyxml2::XMLNode& doc, const std::string& node
    return node ? node->IntAttribute(attributeName.c_str(), defVal) : defVal;
 }
 
+void B2SReelGlass::Clamp()
+{
+   reflection = std::clamp(reflection, 0, 300);
+   angle = std::clamp(angle, -50, 50);
+   shadow = std::clamp(shadow, 0, 200);
+   setBack = std::clamp(setBack, 0, 200);
+   softness = std::clamp(softness, 0, 200);
+   brightness = std::clamp(brightness, 40, 160);
+   warmth = std::clamp(warmth, 0, 200);
+   curve = std::clamp(curve, 0, 200);
+   numberSize = std::clamp(numberSize, 50, 150);
+}
+
+// ReelBehindGlass.Settings.ReadFrom(node, fallback): the Behind glass style falls back to the lab
+// defaults, every other style to the neutral settings (formBackglass.LoadB2SData)
+static B2SReelGlass ReadReelGlass(const tinyxml2::XMLNode& root, int style)
+{
+   B2SReelGlass glass = style == 2 ? B2SReelGlass() : B2SReelGlass::Neutral();
+   if (const tinyxml2::XMLElement* node = root.ToElement())
+   {
+      glass.reflection = node->IntAttribute("ReelGlassReflection", glass.reflection);
+      glass.angle = node->IntAttribute("ReelGlassAngle", glass.angle);
+      glass.shadow = node->IntAttribute("ReelGlassShadow", glass.shadow);
+      glass.setBack = node->IntAttribute("ReelGlassSetBack", glass.setBack);
+      glass.softness = node->IntAttribute("ReelGlassSoftness", glass.softness);
+      glass.brightness = node->IntAttribute("ReelGlassBrightness", glass.brightness);
+      glass.warmth = node->IntAttribute("ReelGlassWarmth", glass.warmth);
+      glass.curve = node->IntAttribute("ReelGlassCurve", glass.curve);
+      glass.numberSize = node->IntAttribute("ReelGlassNumberSize", glass.numberSize);
+   }
+   glass.Clamp();
+   return glass;
+}
+
 static bool GetBoolAttribute(const tinyxml2::XMLNode& doc, const std::string& nodePath, const std::string& attributeName, const bool& defVal) noexcept
 {
    return GetIntAttribute(doc, nodePath, attributeName, defVal ? 1 : 0) != 0;
@@ -585,16 +619,20 @@ B2SScore::B2SScore(const tinyxml2::XMLNode& root) noexcept
    , m_zOrder(GetIntAttribute(root, ""s, "ZOrder"s, 0))
    , m_keepDigitAspect(GetStringAttribute(root, ""s, "KeepDigitAspect"s, ""s) == "1"s)
    , m_reelDigitWidth(std::max(0, GetIntAttribute(root, ""s, "ReelDigitWidth"s, 0)))
-   , m_reel3DEnabled(GetStringAttribute(root, ""s, "Reel3DEnabled"s, ""s) == "1"s)
+   , m_digitsOnly(GetStringAttribute(root, ""s, "ReelDigitsOnly"s, ""s) == "1"s)
+   , m_hasDigitsColor(!GetStringAttribute(root, ""s, "ReelDigitsColor"s, ""s).empty())
+   , m_digitsColor(GetColorAttribute(root, ""s, "ReelDigitsColor"s, vec4(0.f, 0.f, 0.f, 1.f)))
+   , m_reel3DEnabled(GetStringAttribute(root, ""s, "Reel3DEnabled"s, ""s) == "1"s && !m_digitsOnly) // A Digits only reel draws no 3D look
    , m_reel3DBrightness(std::clamp(GetIntAttribute(root, ""s, "Reel3DBrightness"s, 100), 0, 400))
    , m_reel3DTemperature(std::clamp(GetIntAttribute(root, ""s, "Reel3DTemperature"s, 4000), 2000, 6500))
    , m_reel3DDepth(std::clamp(GetIntAttribute(root, ""s, "Reel3DDepth"s, 100), 0, 200))
    , m_reel3DGlass(std::clamp(GetIntAttribute(root, ""s, "Reel3DGlass"s, 55), 0, 200))
-   , m_reel3DStyle(std::clamp(GetIntAttribute(root, ""s, "Reel3DStyle"s, 0), 0, 1))
+   , m_reel3DStyle(std::clamp(GetIntAttribute(root, ""s, "Reel3DStyle"s, 0), 0, 2))
    , m_reel3DCurve(std::clamp(GetIntAttribute(root, ""s, "Reel3DCurve"s, 100), 0, 300))
    , m_reel3DShadow(std::clamp(GetIntAttribute(root, ""s, "Reel3DShadow"s, 100), 0, 200))
    , m_reel3DGlassStyle(std::clamp(GetIntAttribute(root, ""s, "Reel3DGlassStyle"s, 0), 0, 2))
    , m_reel3DDividerWidth(GetIntAttribute(root, ""s, "Reel3DDividers"s, 0) == 1 ? std::clamp(GetIntAttribute(root, ""s, "Reel3DDividerWidth"s, 8), 1, 60) : 0)
+   , m_reelGlass(ReadReelGlass(root, m_reel3DStyle))
    , m_locX(GetIntAttribute(root, ""s, "LocX"s, 0))
    , m_locY(GetIntAttribute(root, ""s, "LocY"s, 0))
    , m_width(GetIntAttribute(root, ""s, "Width"s, 0))

@@ -67,6 +67,10 @@ private:
       bool hasLauncher = false;
       ProLauncher launcher;
       bool launcherArmed = true, launcherHolding = false, launcherExitedCapture = false;
+      // Optional second launcher (shared/PhysicsBallState.vb secondLauncher / heldBySecond)
+      bool hasLauncher2 = false;
+      ProLauncher launcher2;
+      bool heldBySecond = false;
       float authoredW = 0.f, authoredH = 0.f;
       ProPoint authoredCenter;
       double pendingSeconds = 0.0;
@@ -136,13 +140,14 @@ private:
    B2SBulb* FindPivot(const string& lowerName) const;
    void StartClock();
    void Start(Ball& ball);
-   void Launch(Ball& ball);
+   void Launch(Ball& ball, int triggerType = 0, int triggerId = 0);
+   static const ProLauncher& HoldingLauncher(const Ball& ball);
    void ActivateAtCurrentPosition(Ball& ball);
    static void DeactivateForMotionPath(Ball& ball);
    void AdvanceServerStep(Ball& ball);
    void AdvancePhysics(Ball& ball, double elapsed);
    void StepPhysics(Ball& ball, float elapsed, B2SBulb* flipper, float angularVelocity);
-   void GetLauncherPose(const Ball& ball, ProPoint& origin, float& angle) const;
+   void GetLauncherPose(const Ball& ball, const ProLauncher& which, ProPoint& origin, float& angle) const;
    static ProRect PivotBounds(const B2SBulb& pivot);
    void CheckLauncherCapture(Ball& ball, ProPoint& center);
    void CheckSwitchZones(Ball& ball, ProPoint previous, ProPoint center);

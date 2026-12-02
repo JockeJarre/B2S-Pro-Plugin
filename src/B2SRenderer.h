@@ -98,6 +98,16 @@ private:
    };
    std::map<const B2SBulb*, ProBallMask> m_proBallMasks;
    bool DrawProMaskedBall(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPXTexture texture);
+   // B2S Pro Path Animation: a turned path snippet on a non uniformly stretched window, drawn as the
+   // true rectangle the Server draws (formBackglass.DrawTurnedPathSnippet)
+   struct ProPathFrame
+   {
+      VPXTexture source = nullptr;
+      B2SProDynamicLighting::Rgba image;
+      VPXTexture frame = nullptr;
+   };
+   std::map<const B2SBulb*, ProPathFrame> m_proPathFrames;
+   bool DrawProTurnedPath(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPXTexture texture);
 
    void FitSurfaceToWindow(VPXRenderContext2D* ctx, float contentW, float contentH); // KeepAspectRatio: the drawing surface is padded to the window shape
    void RenderAspectPadding(VPXRenderContext2D* ctx); // KeepAspectRatio: black over the padding of the surface

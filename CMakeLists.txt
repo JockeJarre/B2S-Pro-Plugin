@@ -40,6 +40,8 @@ set(B2S_PLUGIN_SOURCES
    ${CMAKE_CURRENT_SOURCE_DIR}/src/pro/B2SProMotion.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/src/pro/B2SProPhysics.h
    ${CMAKE_CURRENT_SOURCE_DIR}/src/pro/B2SProPhysics.cpp
+   ${CMAKE_CURRENT_SOURCE_DIR}/src/pro/B2SProPath.h
+   ${CMAKE_CURRENT_SOURCE_DIR}/src/pro/B2SProPath.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/src/DMDOverlay/DMDOverlay.h
    ${CMAKE_CURRENT_SOURCE_DIR}/src/DMDOverlay/DMDOverlay.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/src/DMDOverlay/OverlayDisplayOptions.h
@@ -133,6 +135,9 @@ target_compile_options(B2SPlugin PUBLIC
    $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:${OPT_COMMON}>
    $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C>,$<C_COMPILER_ID:MSVC>>:${OPT_COMMON}>
 )
+# B2S Pro Path Animation: computed with exact float math, so the path positions match the B2S Pro
+# Server (the .NET reference) to the bit; /fp:fast moves them by about 0.0001 pixel
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/pro/B2SProPath.cpp PROPERTIES COMPILE_OPTIONS "$<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:MSVC>>:/fp:precise>")
 target_link_options(B2SPlugin PUBLIC
    $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:MSVC>>:/INCREMENTAL:NO>
    $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:MSVC>>:/OPT:REF>

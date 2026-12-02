@@ -116,6 +116,9 @@ B2SRenderer::~B2SRenderer()
    for (auto& [key, mask] : m_proBallMasks)
       if (mask.frame != nullptr)
          DeleteTexture(mask.frame);
+   for (auto& [key, path] : m_proPathFrames)
+      if (path.frame != nullptr)
+         DeleteTexture(path.frame);
    for (auto& [key, digit] : m_proDigits)
       if (digit.tex != nullptr)
          DeleteTexture(digit.tex);
@@ -505,6 +508,9 @@ void B2SRenderer::UpdateBulb(const B2SServer* server, B2SBulb& bulbRef, float el
       bulbRef.m_brightness = bulbRef.m_pro->rt.visible ? 1.f : 0.f;
       // VisualRotationAngle: rotation plus the rolling angle of a rolling motion path picture
       bulbRef.m_drawRotation = bulbRef.m_pro->rt.angle + (bulbRef.m_pro->motionPathRollEnabled ? bulbRef.m_pro->rt.motion.rollAngle : 0.f);
+      // B2S Pro Path Animation: turned to follow its path (PathAnimAngle)
+      if (bulbRef.m_pro->rt.pathTurned)
+         bulbRef.m_drawRotation += bulbRef.m_pro->rt.pathAngle;
       return;
    }
    {
@@ -714,11 +720,38 @@ bool B2SRenderer::DrawProMaskedBall(VPXRenderContext2D* ctx, const B2SBulb& bulb
    return true;
 }
 
+// B2S Pro Path Animation: formBackglass.DrawTurnedPathSnippet. A uniformly stretched window draws the
+// turned snippet with the GPU rotation (the same shape); otherwise it is rendered in window pixels so it
+// stays a true rectangle at any heading, then drawn over the matching surface area.
+bool B2SRenderer::DrawProTurnedPath(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPXTexture texture)
+{
+   ProPathFrame& path = m_proPathFrames[&bulb];
+   if (path.source != texture)
+   {
+      path.source = texture;
+      path.image = {};
+      B2SProDynamicLighting::ReadTexture(texture, path.image);
+   }
+   if (path.image.w <= 0 || path.image.h <= 0 || ctx->srcWidth <= 0.f || ctx->srcHeight <= 0.f || ctx->outWidth <= 0.f || ctx->outHeight <= 0.f)
+      return false;
+   int left, top, fw, fh;
+   vector<uint8_t> frame;
+   if (!B2SProDynamicLighting::PathScreenFrame(bulb, path.image, m_layoutOX, m_layoutOY, left, top, fw, fh, frame))
+      return false;
+   UpdateTexture(&path.frame, fw, fh, VPXTEXFMT_sRGBA8, frame.data());
+   const float sx = ctx->outWidth / ctx->srcWidth, sy = ctx->outHeight / ctx->srcHeight;
+   ctx->DrawImage(ctx, path.frame, 1.f, 1.f, 1.f, bulb.m_brightness, 0.f, 0.f, static_cast<float>(fw), static_cast<float>(fh), 0.f, 0.f, 0.f, static_cast<float>(left) / sx,
+      static_cast<float>(top) / sy, static_cast<float>(fw) / sx, static_cast<float>(fh) / sy);
+   return true;
+}
+
 void B2SRenderer::DrawProImage(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPXTexture texture)
 {
    if (texture == nullptr)
       return;
    if (bulb.m_pro && bulb.m_pro->physicsBall && !bulb.m_pro->physicsSelectionMaskPng.empty() && bulb.m_pro->rt.motion.active && DrawProMaskedBall(ctx, bulb, texture))
+      return;
+   if (m_drawingBackglass && bulb.m_pro && bulb.m_pro->rt.pathAnim && bulb.m_pro->rt.pathTurned && !B2SProDynamicLighting::IsViewScaleUniform() && DrawProTurnedPath(ctx, bulb, texture))
       return;
    const VPXTextureInfo* const tex = GetTextureInfo(texture);
    // Native rotation and pivots turn around their pivot point; rolling motion pictures around their center
@@ -950,6 +983,15 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
       if (server != nullptr && server->GetScriptedLampState(reel.m_reelIlluB2SID, scriptedIllu, &illuLampStamp) && illuLampStamp > reel.m_reelIlluStamp)
          illuState = scriptedIllu;
       const bool illuminated = reel.m_reelIlluB2SID > 0 && (reel.m_reelIlluB2SValue > 0 ? (static_cast<int>(illuState) == reel.m_reelIlluB2SValue) : (illuState != 0.f));
+      // B2S Pro (B2SReelBox.DrawAvailableReelImage): a lit reel without a lit picture shows the plain
+      // one. Legacy files keep the reference lookup (lit pictures only).
+      const auto reelImageOf = [&](int d) -> const B2SReelImage*
+      {
+         const B2SReelImage* r = m_b2s->m_reels.GetImage(reel.m_reelType, d, illuminated, reel.m_reelIlluImageSet);
+         if (r == nullptr && illuminated && m_b2s->m_unifiedLayerDeck)
+            r = m_b2s->m_reels.GetImage(reel.m_reelType, d);
+         return r;
+      };
       vector<char> hold(static_cast<size_t>(std::max(0, reel.m_digits)), 0);
       bool lowerWrapPending = false;
       for (int i = reel.m_digits - 1; i >= 0; i--)
@@ -991,7 +1033,7 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
                int shownDigit = digit;
                int intermediate = 0;
                B2SReelDigit& st = m_reelDigits[index];
-               const B2SReelImage* cur = m_b2s->m_reels.GetImage(reel.m_reelType, st.Current(), illuminated, reel.m_reelIlluImageSet);
+               const B2SReelImage* cur = reelImageOf(st.Current());
                const int intermediates = cur ? cur->m_countOfIntermediate : 0;
                st.SetIlluminated(illuminated, intermediates);
                // Player displays are updated from decoded pinmame frames so they always roll;
@@ -999,7 +1041,7 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
                // LED image displays never roll (B2SReelBox::isLED).
                st.SetTarget(digit, reel.m_scoreType == B2SScoreRenderer::Reel && (reel.m_b2sPlayerNo != 0 || server->ConsumeScoreDigitRoll(index)));
                // B2S Pro Realistic reel style: the drum turns smoothly instead of showing intermediate images
-               const bool smoothRoll = m_b2s->m_unifiedLayerDeck && reel.m_reel3DEnabled && reel.m_reel3DStyle == 1 && reel.m_scoreType == B2SScoreRenderer::Reel;
+               const bool smoothRoll = m_b2s->m_unifiedLayerDeck && reel.m_reel3DEnabled && (reel.m_reel3DStyle == 1 || reel.m_reel3DStyle == 2) && reel.m_scoreType == B2SScoreRenderer::Reel;
                if (!hold[static_cast<size_t>(i)]
                   && (smoothRoll ? st.UpdateSmooth(elapsed, ProReelStepMs(scores.m_reelRollingInterval, intermediates), rollUp)
                                  : st.Update(elapsed, scores.m_reelRollingInterval, intermediates, rollUp)))
@@ -1012,22 +1054,22 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
                }
                shownDigit = st.Current();
                intermediate = smoothRoll ? 0 : st.Intermediate();
-               const B2SReelImage* reelImage = m_b2s->m_reels.GetImage(reel.m_reelType, shownDigit, illuminated, reel.m_reelIlluImageSet);
+               const B2SReelImage* reelImage = reelImageOf(shownDigit);
                const VPXTexture texture = (reelImage && intermediate > 0 && intermediate <= static_cast<int>(reelImage->m_intermediates.size()))
                   ? reelImage->m_intermediates[static_cast<size_t>(intermediate - 1)]
                   : nullptr;
                if (reelImage && (texture != nullptr || reelImage->m_image != nullptr))
                {
                   const VPXTexture img = texture != nullptr ? texture : reelImage->m_image;
-                  if (m_b2s->m_unifiedLayerDeck && (reel.m_keepDigitAspect || reel.m_reel3DEnabled || reel.m_hasTransform))
+                  if (m_b2s->m_unifiedLayerDeck && (reel.m_keepDigitAspect || reel.m_reel3DEnabled || reel.m_hasTransform || reel.m_digitsOnly))
                   {
                      // B2S Pro Realistic reel style: the strip around the shown number (offsets -2..+2) of the same image set
                      VPXTexture strip[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
-                     if (reel.m_reel3DEnabled && reel.m_reel3DStyle == 1 && shownDigit >= 0 && shownDigit <= 9)
+                     if (reel.m_reel3DEnabled && (reel.m_reel3DStyle == 1 || reel.m_reel3DStyle == 2) && shownDigit >= 0 && shownDigit <= 9)
                      {
                         for (int offset = -2; offset <= 2; offset++)
                         {
-                           const B2SReelImage* n = offset == 0 ? nullptr : m_b2s->m_reels.GetImage(reel.m_reelType, (shownDigit + offset + 10) % 10, illuminated, reel.m_reelIlluImageSet);
+                           const B2SReelImage* n = offset == 0 ? nullptr : reelImageOf((shownDigit + offset + 10) % 10);
                            strip[offset + 2] = n ? n->m_image : nullptr;
                         }
                      }
@@ -1351,8 +1393,10 @@ static ProImage ProReelDisplayOverlay(const B2SScore& reel, int designW, int des
          centers.push_back((left + designW + next) / 2.0);
       }
    }
+   // The reel glass window is drawn over every reel style once it is in use (B2SReelBox.HasGlassOverlay)
+   const bool glassOverlay = reel.m_reel3DEnabled && !reel.m_reelGlass.OverlayIsNeutral();
    return ProReel3DWindowOverlay(reel.m_width, designH, reel.m_reel3DDepth, reel.m_reel3DGlass, reel.m_reel3DGlassStyle,
-      centers.empty() ? nullptr : &centers, reel.m_reel3DDividerWidth);
+      centers.empty() ? nullptr : &centers, reel.m_reel3DDividerWidth, glassOverlay ? &reel.m_reelGlass : nullptr);
 }
 
 // B2S Pro: B2SReelBox.OnPaint / DrawReelImage / DrawReelImageCore. The digit image is fitted to the
@@ -1387,21 +1431,46 @@ void B2SRenderer::DrawProReelDigit(VPXRenderContext2D* ctx, const B2SScore& reel
          return &it->second;
       };
       ProImage content = *decode(image);
-      if (!content.Empty() && reel.m_reel3DEnabled && reel.m_reel3DStyle == 1)
+      // Digits only reel: the white paper is see-through (ReelImageSizing.SeeThroughDigit)
+      if (!content.Empty() && reel.m_digitsOnly)
       {
-         // Realistic style: sized from the original artwork, on its drum (ReelRealistic)
+         const uint8_t numberRGB[3] = { static_cast<uint8_t>(std::clamp(static_cast<int>(reel.m_digitsColor.x * 255.f + 0.5f), 0, 255)),
+            static_cast<uint8_t>(std::clamp(static_cast<int>(reel.m_digitsColor.y * 255.f + 0.5f), 0, 255)), static_cast<uint8_t>(std::clamp(static_cast<int>(reel.m_digitsColor.z * 255.f + 0.5f), 0, 255)) };
+         ProReelSeeThrough(content, reel.m_hasDigitsColor ? numberRGB : nullptr);
+      }
+      if (!content.Empty() && reel.m_reel3DEnabled && reel.m_reel3DStyle == 2)
+      {
+         // Behind glass style: the Reel Glass Lab drum with the reel's Backlight brightness and Colour
+         // temperature (B2SReelBox.RenderBehindGlassReel), sized from the original artwork
+         const ProImage* numbers[5];
+         for (int n = 0; n < 5; n++)
+            numbers[n] = n == 2 ? &content : decode(strip ? strip[n] : nullptr);
+         const double glyphWidth = (reel.m_keepDigitAspect && reel.m_reelDigitWidth > 0) ? static_cast<double>(reel.m_reelDigitWidth) : static_cast<double>(static_cast<int>(std::nearbyint(designH * 0.56)));
+         content = ProReelBehindGlassRender(numbers, designW, designH, glyphWidth, reel.m_reelGlass, roll, backlight, std::clamp(reel.m_reel3DBrightness, 0, 400) / 100.0);
+         ProReelGradeTemperature(content, backlight ? reel.m_reel3DTemperature : 4000);
+      }
+      else if (!content.Empty() && reel.m_reel3DEnabled && reel.m_reel3DStyle == 1)
+      {
+         // Realistic style: sized from the original artwork, on its drum (ReelRealistic), with the
+         // reel glass Number size, then the reel glass finish
          const ProImage* numbers[5];
          for (int n = 0; n < 5; n++)
             numbers[n] = n == 2 ? &content : decode(strip ? strip[n] : nullptr);
          content = ProReelRealisticRender(numbers, designW, designH, reel.m_keepDigitAspect, reel.m_keepDigitAspect ? reel.m_reelDigitWidth : 0,
-            backlight ? reel.m_reel3DBrightness : 0, backlight ? reel.m_reel3DTemperature : 4000, reel.m_reel3DDepth, reel.m_reel3DCurve, reel.m_reel3DShadow, roll);
+            backlight ? reel.m_reel3DBrightness : 0, backlight ? reel.m_reel3DTemperature : 4000, reel.m_reel3DDepth, reel.m_reel3DCurve, reel.m_reel3DShadow, roll,
+            std::clamp(reel.m_reelGlass.numberSize, 50, 150) / 100.0);
+         ProReelGlassFinish(content, reel.m_reelGlass);
       }
       else
       {
          if (!content.Empty() && reel.m_keepDigitAspect)
             content = reel.m_reelDigitWidth > 0 ? ProReelStretchToWidth(content, designW, designH, reel.m_reelDigitWidth) : ProReelFit(content, designW, designH);
          if (!content.Empty() && reel.m_reel3DEnabled)
+         {
             content = ProReel3DRender(content, designW, designH, backlight ? reel.m_reel3DBrightness : 0, backlight ? reel.m_reel3DTemperature : 4000, reel.m_reel3DDepth);
+            // Classic style: the reel glass finish
+            ProReelGlassFinish(content, reel.m_reelGlass);
+         }
       }
 
       ProQuad quad {};
@@ -1619,6 +1688,8 @@ bool B2SRenderer::RenderBackglass(VPXRenderContext2D* ctx, B2SServer* server)
       // B2S Pro: unified layer deck
       if (m_b2s->m_hasCanvasBacking)
          FillBacking(ctx, m_b2s->m_canvasBacking);
+      // Window pixels per authored pixel (Path Animation turned snippets keep their true shape)
+      B2SProDynamicLighting::SetViewScale(ctx->srcWidth > 0.f ? ctx->outWidth / ctx->srcWidth : 1.f, ctx->srcHeight > 0.f ? ctx->outHeight / ctx->srcHeight : 1.f);
       RenderProDeck(ctx, server, m_b2s->m_backglassIlluminations, m_b2s->m_backglassScores, elapsed, dualMode, m_b2s->m_canvasLayerPosition, true, drawCanvas);
    }
    else

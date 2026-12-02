@@ -172,6 +172,28 @@ ProImage ProReelStretchToWidth(const ProImage& source, int targetW, int targetH,
    return result;
 }
 
+// ReelImageSizing.SeeThroughDigit (shared\ReelImageSizing.vb): ink = how far the darkest channel is from
+// white; the paper (ink 0) becomes fully see-through and each channel is unmixed from white.
+void ProReelSeeThrough(ProImage& img, const uint8_t* numberRGB)
+{
+   for (size_t i = 0; i + 3 < img.px.size(); i += 4)
+   {
+      uint8_t* p = &img.px[i];
+      const int ink = std::max(255 - p[0], std::max(255 - p[1], 255 - p[2]));
+      if (ink == 0)
+      {
+         p[0] = p[1] = p[2] = p[3] = 0;
+         continue;
+      }
+      if (numberRGB)
+         memcpy(p, numberRGB, 3); // ReelDigitsColor: the ink takes the number colour
+      else
+         for (int c = 0; c < 3; c++)
+            p[c] = static_cast<uint8_t>(std::clamp(RoundEven(255.0 - (255 - p[c]) * 255.0 / ink), 0, 255));
+      p[3] = static_cast<uint8_t>(RoundEven(p[3] * ink / 255.0));
+   }
+}
+
 static void ApplyTemperatureGrade(ProImage& img, int kelvin)
 {
    kelvin = std::clamp(kelvin, 2000, 6500);
@@ -332,7 +354,7 @@ double ProReelStepMs(int rollingIntervalMs, int intermediates)
 }
 
 ProImage ProReelRealisticRender(const ProImage* const numbers[5], int w, int h, bool keepAspect, int digitWidth,
-   int brightness, int temperature, int depth, int curve, int shadow, double roll)
+   int brightness, int temperature, int depth, int curve, int shadow, double roll, double numberScale)
 {
    ProImage result;
    if (numbers == nullptr || numbers[2] == nullptr || numbers[2]->Empty() || w <= 0 || h <= 0)
@@ -407,7 +429,10 @@ ProImage ProReelRealisticRender(const ProImage* const numbers[5], int w, int h, 
    const Layout& lay = found->second;
    const double cellHeight = h / (2.0 * lay.halfRange * lay.centreSlope);
    const double numberHeight = cellHeight / (1.0 + numberGap);
-   const double glyphWidth = keepAspect ? (digitWidth > 0 ? std::min(w, digitWidth) : cur.w * numberHeight / cur.h) : static_cast<double>(w);
+   double glyphWidth = keepAspect ? (digitWidth > 0 ? std::min(w, digitWidth) : cur.w * numberHeight / cur.h) : static_cast<double>(w);
+   // Number size (shared reel setting): 1 = unchanged
+   if (numberScale > 0.0 && numberScale != 1.0)
+      glyphWidth = std::max(1.0, glyphWidth * numberScale);
 
    result.Allocate(w, h);
    size_t n = 0;
@@ -509,8 +534,203 @@ static void DrawReelGlass(ProImage& overlay, int style, int glassReflection)
       }
 }
 
+// Reel3DEffect.GradeTemperature
+void ProReelGradeTemperature(ProImage& img, int kelvin) { ApplyTemperatureGrade(img, kelvin); }
+
+// ---- ReelBehindGlass (shared\ReelRealistic.vb), line for line. The reference works on BGRA bytes;
+// ProImage is RGBA, so its B is px[2], G px[1], R px[0] ----
+
+static inline uint8_t GlassByte(double value) { return static_cast<uint8_t>(std::clamp(RoundEven(value), 0, 255)); }
+
+static B2SReelGlass Clamped(const B2SReelGlass& glass)
+{
+   B2SReelGlass s = glass;
+   s.Clamp();
+   return s;
+}
+
+// The lab's softness: a 3 x 3 blur mixed in and lifted blacks (colour channels only)
+static void GlassSoften(vector<uint8_t>& a, int w, int h, double amount)
+{
+   const vector<uint8_t> src = a;
+   const double mix = std::min(1.0, amount);
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++)
+      {
+         const size_t q = (static_cast<size_t>(y) * w + x) * 4;
+         for (int c = 0; c < 3; c++)
+         {
+            int sum = 0;
+            for (int j = -1; j <= 1; j++)
+            {
+               const int yy = std::max(0, std::min(h - 1, y + j));
+               for (int i = -1; i <= 1; i++)
+               {
+                  const int xx = std::max(0, std::min(w - 1, x + i));
+                  sum += src[(static_cast<size_t>(yy) * w + xx) * 4 + c];
+               }
+            }
+            const double blur = sum / 9.0;
+            const double value = src[q + c] * (1.0 - mix) + blur * mix;
+            a[q + c] = GlassByte(value * (1.0 - 0.07 * amount) + 12.0 * amount);
+         }
+      }
+}
+
+ProImage ProReelBehindGlassRender(const ProImage* const numbers[5], int w, int h, double glyphWidth, const B2SReelGlass& glass, double roll, bool backlightOn, double brightnessScale)
+{
+   ProImage result;
+   if (numbers == nullptr || numbers[2] == nullptr || numbers[2]->Empty() || w <= 0 || h <= 0)
+      return result;
+   const B2SReelGlass s = Clamped(glass);
+   const ProImage* strip[5];
+   for (int i = 0; i < 5; i++)
+      strip[i] = (numbers[i] && !numbers[i]->Empty()) ? numbers[i] : nullptr;
+   const ProImage& cur = *strip[2];
+   const int glyphW = std::max(1, RoundEven(glyphWidth * s.numberSize / 100.0));
+   const double bright = s.brightness / 100.0 * (backlightOn ? 1.0 : 0.28) * std::max(0.0, brightnessScale);
+   const double warm = s.warmth / 100.0;
+   const double curve = s.curve / 100.0;
+   roll = std::max(-1.0, std::min(1.0, roll));
+   const double pb = cur.px[2], pg = cur.px[1], pr = cur.px[0];
+   const double half = 0.48 + 0.32 * curve;
+   const double alpha = std::min(1.45, 0.35 + 0.45 * curve);
+   constexpr double gap = 0.3;
+   result.Allocate(w, h);
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++)
+      {
+         double sB = 0.0, sG = 0.0, sR = 0.0;
+         for (int sy = 0; sy <= 1; sy++)
+            for (int sx = 0; sx <= 1; sx++)
+            {
+               const double py = y + 0.25 + 0.5 * sy;
+               const double pxx = x + 0.25 + 0.5 * sx;
+               const double t = 2.0 * py / h - 1.0;
+               const double ang = std::asin(std::max(-1.0, std::min(1.0, t * std::sin(alpha))));
+               const double f = ang / alpha;
+               const double u = f * half - roll;
+               const int k = static_cast<int>(std::floor(u + 0.5));
+               const double v = u - k;
+               const double light = 1.0 - (0.75 * std::min(1.0, curve)) * (1.0 - std::pow(std::cos(std::min(1.0, std::abs(f)) * 1.25), 0.9));
+               double rB = pb, rG = pg, rR = pr;
+               if (k >= -2 && k <= 2 && strip[2 - k] != nullptr)
+               {
+                  const ProImage& img = *strip[2 - k];
+                  const int iw = img.w, ih = img.h;
+                  const double iy = ((v + 0.5) * (1.0 + gap) - gap / 2.0) * ih;
+                  const double ix = (pxx - w / 2.0) * iw / static_cast<double>(glyphW) + iw / 2.0;
+                  if (iy >= 0 && iy < ih - 1 && ix >= 0 && ix < iw - 1)
+                  {
+                     const int x0 = static_cast<int>(std::floor(ix)), y0 = static_cast<int>(std::floor(iy));
+                     const double tx = ix - x0, ty = iy - y0;
+                     rB = 0.0;
+                     rG = 0.0;
+                     rR = 0.0;
+                     for (int j = 0; j <= 1; j++)
+                        for (int i = 0; i <= 1; i++)
+                        {
+                           const double wgt = (i == 0 ? 1.0 - tx : tx) * (j == 0 ? 1.0 - ty : ty);
+                           const uint8_t* p = &img.px[(static_cast<size_t>(y0 + j) * iw + x0 + i) * 4];
+                           const double a = p[3] / 255.0;
+                           rB += wgt * (p[2] * a + pb * (1.0 - a));
+                           rG += wgt * (p[1] * a + pg * (1.0 - a));
+                           rR += wgt * (p[0] * a + pr * (1.0 - a));
+                        }
+                  }
+               }
+               sB += rB * light;
+               sG += rG * light;
+               sR += rR * light;
+            }
+         uint8_t* o = &result.px[(static_cast<size_t>(y) * w + x) * 4];
+         o[2] = GlassByte(sB / 4.0 * bright * (1.0 - 0.3 * warm));
+         o[1] = GlassByte(sG / 4.0 * bright * (1.0 - 0.08 * warm));
+         o[0] = GlassByte(sR / 4.0 * bright);
+         o[3] = 255;
+      }
+   if (s.softness > 0)
+      GlassSoften(result.px, w, h, s.softness / 100.0);
+   return result;
+}
+
+void ProReelGlassFinish(ProImage& reel, const B2SReelGlass& glass)
+{
+   if (reel.Empty())
+      return;
+   const B2SReelGlass s = Clamped(glass);
+   if (s.FinishIsNeutral())
+      return;
+   const double bright = s.brightness / 100.0;
+   const double warm = s.warmth / 100.0;
+   for (size_t q = 0; q + 3 < reel.px.size(); q += 4)
+   {
+      reel.px[q + 2] = GlassByte(reel.px[q + 2] * bright * (1.0 - 0.3 * warm));
+      reel.px[q + 1] = GlassByte(reel.px[q + 1] * bright * (1.0 - 0.08 * warm));
+      reel.px[q] = GlassByte(reel.px[q] * bright);
+   }
+   if (s.softness > 0)
+      GlassSoften(reel.px, reel.w, reel.h, s.softness / 100.0);
+}
+
+static double GlassSm(double e0, double e1, double x)
+{
+   const double t = std::max(0.0, std::min(1.0, (x - e0) / (e1 - e0)));
+   return t * t * (3.0 - 2.0 * t);
+}
+
+// ReelBehindGlass.CreateOverlay: the shadow under the window edge, the set back and the soft room
+// reflection as one ARGB picture, drawn over the window (DrawOverlay, SourceOver, same size)
+static void DrawGlassWindow(ProImage& target, const B2SReelGlass& glass)
+{
+   const B2SReelGlass s = Clamped(glass);
+   const int w = target.w, h = target.h;
+   const double shadow = s.shadow / 100.0;
+   const double setBack = s.setBack / 100.0;
+   const double amount = s.reflection / 100.0;
+   const double slope = s.angle / 100.0;
+   const int gapPx = RoundEven(h * 0.035 * setBack);
+   const int edge = setBack > 0 ? std::max(1, RoundEven(std::max(2.0, h / 40.0) / 2.0)) : 0;
+   const double H0 = h, Wd = w;
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++)
+      {
+         const double yn = (y + 0.5) / h, xn = (x + 0.5) / w;
+         double m;
+         if (x < edge || x >= w - edge || y < edge || y >= h - edge)
+            m = 0.0;
+         else if (y < gapPx || y >= h - gapPx || x < gapPx || x >= w - gapPx)
+            m = 0.1;
+         else
+         {
+            m = (1.0 - std::min(0.95, 0.62 * shadow) * (1.0 - GlassSm(0.0, 0.2, yn))) * (1.0 - std::min(0.9, 0.3 * shadow) * (1.0 - GlassSm(0.0, 0.09, 1.0 - yn)))
+               * (1.0 - 0.25 * shadow * (1.0 - GlassSm(0.0, 0.04, xn))) * (1.0 - 0.25 * shadow * (1.0 - GlassSm(0.0, 0.04, 1.0 - xn)));
+            m = std::max(0.0, m);
+         }
+         const double gxn = x / H0, gyn = y / H0;
+         const double d = gyn + gxn * slope;
+         const double band = std::exp(-std::pow((d - 0.35) / 0.22, 2.0)) * 0.2 * (0.7 + 0.3 * std::cos(x / Wd * 3.0));
+         const double thin = std::exp(-std::pow((d - 0.85) / 0.05, 2.0)) * 0.08;
+         const double b1 = std::exp(-(std::pow((x - Wd * 0.8) / (H0 * 0.9), 2.0) + std::pow((y - H0 * 0.25) / (H0 * 0.45), 2.0))) * 0.18;
+         constexpr double haze = 0.03;
+         const double lB = std::min(1.0, ((band + thin + haze) + b1 * 0.55) * amount);
+         const double lG = std::min(1.0, ((band + thin + haze) * 0.98 + b1 * 0.75) * amount);
+         const double lR = std::min(1.0, ((band + thin + haze) * 0.95 + b1) * amount);
+         const double ag = std::max(lB, std::max(lG, lR));
+         const double aTotal = 1.0 - m * (1.0 - ag);
+         if (aTotal <= 0.0)
+            continue;
+         // The overlay pixel as the reference stores it (bytes), then SourceOver onto the window
+         const int ob = GlassByte(255.0 * lB / aTotal), og = GlassByte(255.0 * lG / aTotal), orr = GlassByte(255.0 * lR / aTotal), oa = GlassByte(255.0 * aTotal);
+         BlendOver(&target.px[(static_cast<size_t>(y) * w + x) * 4], orr, og, ob, oa);
+      }
+}
+
 // Reel3DEffect.CreateWindowOverlay / DrawWindowOverlay
-ProImage ProReel3DWindowOverlay(int displayW, int displayH, int depth, int glassReflection, int glassStyle, const std::vector<double>* dividerCenters, int dividerWidth)
+static void DrawWindowOverlayCore(ProImage& overlay, int displayW, int displayH, int depth, int glassReflection, int glassStyle);
+
+ProImage ProReel3DWindowOverlay(int displayW, int displayH, int depth, int glassReflection, int glassStyle, const std::vector<double>* dividerCenters, int dividerWidth,
+   const B2SReelGlass* behindGlass)
 {
    ProImage overlay;
    if (displayW <= 2 || displayH <= 2)
@@ -532,6 +752,16 @@ ProImage ProReel3DWindowOverlay(int displayW, int displayH, int depth, int glass
             }
       }
    }
+   // Every reel style: the original inset shadow and glass, then the reel glass window (Reel Glass Lab)
+   // when it is in use
+   DrawWindowOverlayCore(overlay, displayW, displayH, depth, glassReflection, glassStyle);
+   if (behindGlass != nullptr && !behindGlass->OverlayIsNeutral())
+      DrawGlassWindow(overlay, *behindGlass);
+   return overlay;
+}
+
+static void DrawWindowOverlayCore(ProImage& overlay, int displayW, int displayH, int depth, int glassReflection, int glassStyle)
+{
    depth = std::clamp(depth, 0, 200);
    glassReflection = std::clamp(glassReflection, 0, 200);
    const double depthAmount = depth / 100.0;
@@ -557,11 +787,11 @@ ProImage ProReel3DWindowOverlay(int displayW, int displayH, int depth, int glass
    {
       if (glassReflection > 0)
          DrawReelGlass(overlay, glassStyle, glassReflection);
-      return overlay;
+      return;
    }
    const int reflectionAlpha = std::clamp(RoundEven(150.0 * glassReflection / 100.0), 0, 255);
    if (reflectionAlpha <= 0)
-      return overlay;
+      return;
    const int sx = Reel3DScaled(16, s), sy = Reel3DScaled(8, s), sw = std::max(2, displayW - Reel3DScaled(32, s)), sh = std::max(Reel3DScaled(16, s), displayH / 3);
    for (int y = std::max(0, sy); y < std::min(displayH, sy + sh); y++)
    {
@@ -572,7 +802,6 @@ ProImage ProReel3DWindowOverlay(int displayW, int displayH, int depth, int glass
    }
    DrawWideLine(overlay, Reel3DScaled(35, s), Reel3DScaled(19, s), displayW - Reel3DScaled(85, s), Reel3DScaled(7, s), 2.5 * s, 255, 255, 255, reflectionAlpha);
    DrawWideLine(overlay, displayW / 3, Reel3DScaled(10, s), displayW / 2, displayH / 3, 5.0 * s, 210, 238, 255, reflectionAlpha / 2);
-   return overlay;
 }
 
 ProQuad ProScoreTransform::DisplayQuad(float x, float y, float w, float h) const
