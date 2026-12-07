@@ -187,14 +187,28 @@ B2SProPhysics::B2SProPhysics(B2STable& table, B2SProMotionSystem& motion)
             ball.obstacleBounces.push_back((std::isnan(value) || std::isinf(value) || value < 0.f) ? ball.boundaryBounce : std::min(3.f, value));
          }
          for (const ProSwitchZone& zone : pro.physicsSwitchZones)
-            if (zone.bounds.w > 0.f && zone.bounds.h > 0.f && (zone.switchId > 0 || !LowerTrim(zone.soundName).empty()))
+            if (zone.bounds.w > 0.f && zone.bounds.h > 0.f && (zone.switchId > 0 || !LowerTrim(zone.soundName).empty() || !zone.lightIds.empty()))
             {
                ProSwitchZone copy = zone;
                copy.switchId = std::max(0, zone.switchId);
                copy.angle = NormalizeSwitchAngle(zone.angle);
                copy.soundVolume = std::clamp(zone.soundVolume, 0.f, 2.f);
+               copy.lightMs = std::clamp(zone.lightMs, 50, 600000);
+               // B2SData.TurnOnSwitchZoneLights: "PictureBox" & ID in Illuminations, else DMDIlluminations
+               vector<B2SBulb*> lights;
+               for (const int id : copy.lightIds)
+                  for (auto* bulbs : { &table.m_backglassIlluminations, &table.m_dmdIlluminations })
+                  {
+                     const auto found = std::find_if(bulbs->begin(), bulbs->end(), [id](const std::unique_ptr<B2SBulb>& b) { return b->m_pro && b->m_pro->id == id; });
+                     if (found != bulbs->end())
+                     {
+                        lights.push_back(found->get());
+                        break;
+                     }
+                  }
                ball.switchZones.push_back(copy);
                ball.switchZoneInside.push_back(false);
+               ball.switchZoneLights.push_back(std::move(lights));
             }
          // A gravity trough ball has no launcher
          if (pro.hasPhysicsLauncher && !pro.motionPathGravityDrop)
@@ -945,6 +959,15 @@ void B2SProPhysics::CheckSwitchZones(Ball& ball, ProPoint previous, ProPoint cen
             m_server->PulseSwitch(zone.switchId); // B2SAnimation.SetSwitch
          if (!LowerTrim(zone.soundName).empty())
             m_server->B2SPlayPhysicsSound(zone.soundName, zone.soundVolume);
+      }
+      // B2SData.TurnOnSwitchZoneLights: each picked picture is shown for the zone's time; a re-hit
+      // restarts the time. Native rotation pictures are shown by their rotation, not their visibility.
+      if (!ball.switchZoneInside[index] && (inside || crossed) && !ball.switchZoneLights[index].empty())
+      {
+         const auto offAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(zone.lightMs);
+         for (B2SBulb* light : ball.switchZoneLights[index])
+            if (!light->m_pro->rt.nativeRotation)
+               light->m_zoneLightUntil = offAt;
       }
       ball.switchZoneInside[index] = inside;
    }

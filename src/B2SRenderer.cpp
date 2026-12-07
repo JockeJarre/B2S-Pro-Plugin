@@ -500,8 +500,30 @@ void B2SRenderer::RenderBulbs(VPXRenderContext2D* ctx, const B2SServer* server, 
    }
 }
 
+// B2S Pro switch zone light (B2SData.TurnOnSwitchZoneLights / ExpireSwitchZoneLights): while its time
+// runs the picture is shown; the state the other sources gave it is kept and shown again afterwards
+static void ApplySwitchZoneLight(B2SBulb& bulb)
+{
+   if (bulb.m_zoneLightUntil == std::chrono::steady_clock::time_point {})
+      return;
+   if (std::chrono::steady_clock::now() >= bulb.m_zoneLightUntil)
+   {
+      bulb.m_zoneLightUntil = {};
+      return;
+   }
+   bulb.m_zoneLightUnforced = bulb.m_brightness;
+   bulb.m_zoneLightForced = true;
+   bulb.m_brightness = 1.f;
+}
+
 void B2SRenderer::UpdateBulb(const B2SServer* server, B2SBulb& bulbRef, float elapsed)
 {
+   // The state update continues from the picture's own state, not from a switch zone light
+   if (bulbRef.m_zoneLightForced)
+   {
+      bulbRef.m_brightness = bulbRef.m_zoneLightUnforced;
+      bulbRef.m_zoneLightForced = false;
+   }
    // B2S Pro: native rotation and pivot pictures take their visibility and angle from the B2S Pro runtime
    if (bulbRef.m_pro && bulbRef.m_pro->rt.driven)
    {
@@ -511,6 +533,7 @@ void B2SRenderer::UpdateBulb(const B2SServer* server, B2SBulb& bulbRef, float el
       // B2S Pro Path Animation: turned to follow its path (PathAnimAngle)
       if (bulbRef.m_pro->rt.pathTurned)
          bulbRef.m_drawRotation += bulbRef.m_pro->rt.pathAngle;
+      ApplySwitchZoneLight(bulbRef);
       return;
    }
    {
@@ -589,6 +612,7 @@ void B2SRenderer::UpdateBulb(const B2SServer* server, B2SBulb& bulbRef, float el
          UpdateProBulbVisibility(*bulb, elapsed);
       bulb->m_drawRotation = rotation;
    }
+   ApplySwitchZoneLight(bulbRef);
 }
 
 // B2S Pro: switch light hold and flasher pulse (B2SPictureBox.Visible / formBackglass.SetTesterSwitchState)

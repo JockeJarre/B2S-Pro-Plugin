@@ -64,6 +64,7 @@ private:
       vector<float> obstacleBounces;
       vector<ProSwitchZone> switchZones;
       vector<bool> switchZoneInside;
+      vector<vector<B2SBulb*>> switchZoneLights; // Resolved lightIds per switch zone
       bool hasLauncher = false;
       ProLauncher launcher;
       bool launcherArmed = true, launcherHolding = false, launcherExitedCapture = false;
