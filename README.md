@@ -4,7 +4,7 @@ A Visual Pinball X plugin that shows B2S Pro backglasses (`.B2SPro`) made with t
 [B2S Pro Designer](https://github.com/KWildman69/B2S-Pro), plus legacy `.directb2s` backglasses.
 It is built on the B2S plugin that ships with VPX.
 
-Version 1.7.0, for VPinballX_BGFX 10.8.1 (64-bit Windows). It shows B2S Pro backglasses the way B2S Pro Server 3.0.18 does, including everything made with B2S Pro Designer 2.5.0. Please report problems on the [Issues](https://github.com/KWildman69/B2S-Pro-Plugin/issues) page.
+Version 1.7.0, for VPinballX_BGFX 10.9.0 (64-bit Windows). It shows B2S Pro backglasses the way B2S Pro Server 3.0.18 does, including everything made with B2S Pro Designer 2.5.0. Please report problems on the [Issues](https://github.com/KWildman69/B2S-Pro-Plugin/issues) page.
 
 ## Install
 
