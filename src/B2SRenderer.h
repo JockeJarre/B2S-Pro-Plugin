@@ -50,16 +50,21 @@ private:
    void RenderLegacyScoreDisplay(VPXRenderContext2D* ctx, B2SServer* server, const B2SScore& reel, bool dream7, const std::vector<SegElementType>& segTypes,
       const ankerl::unordered_dense::map<int, string>& playerScoreText, ankerl::unordered_dense::map<int, size_t>& playerScoreOffset, const ProScoreTransform* transform = nullptr);
    // B2S Pro reel digit: digit sizing, 3D reel and rotation/perspective (CPU composed, cached per digit)
-   void DrawProReelDigit(VPXRenderContext2D* ctx, const B2SScore& reel, int digit, VPXTexture image, bool illuminated, float x, float width);
+   // strip: the Realistic style's numbers at offsets -2..+2 (nullptr = none); roll: the drum's turn (-1..1)
+   void DrawProReelDigit(VPXRenderContext2D* ctx, const B2SScore& reel, int digit, VPXTexture image, bool illuminated, float x, float width, const VPXTexture* strip = nullptr, double roll = 0.0);
    struct ProDigitCache
    {
       VPXTexture source = nullptr;
       bool backlight = false;
+      double roll = 0.0;
       bool valid = false;
       VPXTexture tex = nullptr;
       float x = 0.f, y = 0.f, w = 0.f, h = 0.f;
    };
    std::map<std::pair<const B2SScore*, int>, ProDigitCache> m_proDigits;
+   // B2S Pro 3D reels: the strips between digits get their part of the window overlay (formBackglass ReelGapOverlay)
+   void DrawProReelGaps(VPXRenderContext2D* ctx, const B2SScore& reel, float width);
+   std::map<std::pair<const B2SScore*, int>, ProDigitCache> m_proReelGaps;
    std::map<VPXTexture, ProImage> m_proReelImages; // Decoded reel images
    std::map<const B2SScore*, ProImage> m_proReelOverlays; // Reel3D window overlays
    static ProScoreTransform ProTransformOf(const B2SScore& score);
@@ -93,6 +98,21 @@ private:
    };
    std::map<const B2SBulb*, ProBallMask> m_proBallMasks;
    bool DrawProMaskedBall(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPXTexture texture);
+   // B2S Pro Path Animation: a turned path snippet on a non uniformly stretched window, drawn as the
+   // true rectangle the Server draws (formBackglass.DrawTurnedPathSnippet)
+   struct ProPathFrame
+   {
+      VPXTexture source = nullptr;
+      B2SProDynamicLighting::Rgba image;
+      VPXTexture frame = nullptr;
+   };
+   std::map<const B2SBulb*, ProPathFrame> m_proPathFrames;
+   bool DrawProTurnedPath(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPXTexture texture);
+
+   void FitSurfaceToWindow(VPXRenderContext2D* ctx, float contentW, float contentH); // KeepAspectRatio: the drawing surface is padded to the window shape
+   void RenderAspectPadding(VPXRenderContext2D* ctx); // KeepAspectRatio: black over the padding of the surface
+   float ContentY(float authoredY) const { return authoredY + m_layoutOY; } // KeepAspectRatio: authored surface Y of a content Y
+   float ContentX(float authoredX) const { return authoredX + m_layoutOX; } // KeepAspectRatio: authored surface X of a content X
 
    const MsgPluginAPI* const m_msgApi;
    const VPXPluginAPI* const m_vpxApi;
@@ -133,6 +153,15 @@ private:
    float m_dmdWidth = 0.f;
    float m_dmdHeight = 0.f;
    float m_grillCut = 0.f;
+
+   float m_padW = 0.f; // KeepAspectRatio: the padded surface dims, the authored content sits centered on it
+   float m_padH = 0.f;
+   float m_contentW = 0.f; // KeepAspectRatio: the authored content drawn on the padded surface
+   float m_contentH = 0.f;
+   float m_layoutOY = 0.f; // KeepAspectRatio: vertical placement of the content on the surface (0 sticks it to the top)
+   float m_layoutOX = 0.f; // KeepAspectRatio: horizontal placement, always centered
+
+   VPXTexture m_blackTexture = nullptr; // 1x1 opaque black, KeepAspectRatio borders
 };
 
 }

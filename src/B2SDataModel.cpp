@@ -50,6 +50,40 @@ static int GetIntAttribute(const tinyxml2::XMLNode& doc, const std::string& node
    return node ? node->IntAttribute(attributeName.c_str(), defVal) : defVal;
 }
 
+void B2SReelGlass::Clamp()
+{
+   reflection = std::clamp(reflection, 0, 300);
+   angle = std::clamp(angle, -50, 50);
+   shadow = std::clamp(shadow, 0, 200);
+   setBack = std::clamp(setBack, 0, 200);
+   softness = std::clamp(softness, 0, 200);
+   brightness = std::clamp(brightness, 40, 160);
+   warmth = std::clamp(warmth, 0, 200);
+   curve = std::clamp(curve, 0, 200);
+   numberSize = std::clamp(numberSize, 50, 150);
+}
+
+// ReelBehindGlass.Settings.ReadFrom(node, fallback): the Behind glass style falls back to the lab
+// defaults, every other style to the neutral settings (formBackglass.LoadB2SData)
+static B2SReelGlass ReadReelGlass(const tinyxml2::XMLNode& root, int style)
+{
+   B2SReelGlass glass = style == 2 ? B2SReelGlass() : B2SReelGlass::Neutral();
+   if (const tinyxml2::XMLElement* node = root.ToElement())
+   {
+      glass.reflection = node->IntAttribute("ReelGlassReflection", glass.reflection);
+      glass.angle = node->IntAttribute("ReelGlassAngle", glass.angle);
+      glass.shadow = node->IntAttribute("ReelGlassShadow", glass.shadow);
+      glass.setBack = node->IntAttribute("ReelGlassSetBack", glass.setBack);
+      glass.softness = node->IntAttribute("ReelGlassSoftness", glass.softness);
+      glass.brightness = node->IntAttribute("ReelGlassBrightness", glass.brightness);
+      glass.warmth = node->IntAttribute("ReelGlassWarmth", glass.warmth);
+      glass.curve = node->IntAttribute("ReelGlassCurve", glass.curve);
+      glass.numberSize = node->IntAttribute("ReelGlassNumberSize", glass.numberSize);
+   }
+   glass.Clamp();
+   return glass;
+}
+
 static bool GetBoolAttribute(const tinyxml2::XMLNode& doc, const std::string& nodePath, const std::string& attributeName, const bool& defVal) noexcept
 {
    return GetIntAttribute(doc, nodePath, attributeName, defVal ? 1 : 0) != 0;
@@ -525,6 +559,42 @@ bool B2SReelDigit::Update(float elapsedInS, int rollingIntervalMs, int intermedi
    return advanced;
 }
 
+bool B2SReelDigit::UpdateSmooth(float elapsedInS, double stepMs, bool rollUp)
+{
+   if (!m_rolling)
+   {
+      m_current = m_target;
+      m_intermediate = 0;
+      m_settle = 0;
+      m_accMs = 0.f;
+      m_smoothMs = 0.0;
+      m_roll = 0.0;
+      return false;
+   }
+   stepMs = std::max(1.0, stepMs);
+   m_smoothMs += static_cast<double>(elapsedInS) * 1000.0;
+   bool advanced = false;
+   while (m_rolling && m_smoothMs >= stepMs)
+   {
+      m_smoothMs -= stepMs;
+      m_current += rollUp ? 1 : -1;
+      if (m_current > 9)
+         m_current = 0;
+      else if (m_current < 0)
+         m_current = 9;
+      advanced = true;
+      if (m_current == m_target)
+      {
+         m_rolling = false;
+         m_smoothMs = 0.0;
+      }
+   }
+   m_intermediate = 0;
+   m_settle = 0;
+   m_roll = m_rolling ? (rollUp ? 1.0 : -1.0) * (m_smoothMs / stepMs) : 0.0;
+   return advanced;
+}
+
 
 B2SScore::B2SScore(const tinyxml2::XMLNode& root) noexcept
    : m_id(GetIntAttribute(root, ""s, "ID"s, 0))
@@ -549,11 +619,20 @@ B2SScore::B2SScore(const tinyxml2::XMLNode& root) noexcept
    , m_zOrder(GetIntAttribute(root, ""s, "ZOrder"s, 0))
    , m_keepDigitAspect(GetStringAttribute(root, ""s, "KeepDigitAspect"s, ""s) == "1"s)
    , m_reelDigitWidth(std::max(0, GetIntAttribute(root, ""s, "ReelDigitWidth"s, 0)))
-   , m_reel3DEnabled(GetStringAttribute(root, ""s, "Reel3DEnabled"s, ""s) == "1"s)
+   , m_digitsOnly(GetStringAttribute(root, ""s, "ReelDigitsOnly"s, ""s) == "1"s)
+   , m_hasDigitsColor(!GetStringAttribute(root, ""s, "ReelDigitsColor"s, ""s).empty())
+   , m_digitsColor(GetColorAttribute(root, ""s, "ReelDigitsColor"s, vec4(0.f, 0.f, 0.f, 1.f)))
+   , m_reel3DEnabled(GetStringAttribute(root, ""s, "Reel3DEnabled"s, ""s) == "1"s && !m_digitsOnly) // A Digits only reel draws no 3D look
    , m_reel3DBrightness(std::clamp(GetIntAttribute(root, ""s, "Reel3DBrightness"s, 100), 0, 400))
    , m_reel3DTemperature(std::clamp(GetIntAttribute(root, ""s, "Reel3DTemperature"s, 4000), 2000, 6500))
    , m_reel3DDepth(std::clamp(GetIntAttribute(root, ""s, "Reel3DDepth"s, 100), 0, 200))
    , m_reel3DGlass(std::clamp(GetIntAttribute(root, ""s, "Reel3DGlass"s, 55), 0, 200))
+   , m_reel3DStyle(std::clamp(GetIntAttribute(root, ""s, "Reel3DStyle"s, 0), 0, 2))
+   , m_reel3DCurve(std::clamp(GetIntAttribute(root, ""s, "Reel3DCurve"s, 100), 0, 300))
+   , m_reel3DShadow(std::clamp(GetIntAttribute(root, ""s, "Reel3DShadow"s, 100), 0, 200))
+   , m_reel3DGlassStyle(std::clamp(GetIntAttribute(root, ""s, "Reel3DGlassStyle"s, 0), 0, 2))
+   , m_reel3DDividerWidth(GetIntAttribute(root, ""s, "Reel3DDividers"s, 0) == 1 ? std::clamp(GetIntAttribute(root, ""s, "Reel3DDividerWidth"s, 8), 1, 60) : 0)
+   , m_reelGlass(ReadReelGlass(root, m_reel3DStyle))
    , m_locX(GetIntAttribute(root, ""s, "LocX"s, 0))
    , m_locY(GetIntAttribute(root, ""s, "LocY"s, 0))
    , m_width(GetIntAttribute(root, ""s, "Width"s, 0))
@@ -1010,6 +1089,72 @@ void B2SAnimation::EndRun(const B2SAnimationEffects& fx)
          fx.setGroup(group, m_lightsStateAtAnimationEnd == B2SLightsStateAtAnimationEnd::InvolvedLightsOn);
 }
 
+vector<B2SDMDDisplay> B2STable::ReadDMDDisplays(const tinyxml2::XMLNode& root)
+{
+   vector<B2SDMDDisplay> result;
+   // Optional plugin-authored <Displays> element (ignored by other B2S tools): its <DMD> children
+   // declare DMD overlays; other display kinds (CRT/LCD) may be added as children later
+   if (const tinyxml2::XMLElement* displays = GetNode(root, "Displays"s))
+   {
+      for (const tinyxml2::XMLElement* dmd = displays->FirstChildElement("DMD"); dmd != nullptr; dmd = dmd->NextSiblingElement("DMD"))
+      {
+         B2SDMDDisplay& display = result.emplace_back();
+         const char* const target = dmd->Attribute("Target");
+         display.target = target != nullptr && string_to_lower(target) == "scoreview"s ? 1 : 0;
+         if (const char* const source = dmd->Attribute("Source"); source != nullptr)
+            display.source = source;
+         display.x = dmd->IntAttribute("X", 0);
+         display.y = dmd->IntAttribute("Y", 0);
+         display.w = dmd->IntAttribute("W", 0);
+         display.h = dmd->IntAttribute("H", 0);
+         display.options.style = PinballPlugin::OverlayDisplayStyleIndex(dmd->Attribute("Style"));
+         float f4[4];
+         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("Dots"), f4, 2))
+         {
+            display.options.sizeW = static_cast<int>(f4[0]);
+            display.options.sizeH = static_cast<int>(f4[1]);
+         }
+         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("Tint"), f4, 3))
+         {
+            display.options.tintR = f4[0];
+            display.options.tintG = f4[1];
+            display.options.tintB = f4[2];
+         }
+         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("GlassTint"), f4, 3))
+         {
+            display.options.glassTintR = f4[0];
+            display.options.glassTintG = f4[1];
+            display.options.glassTintB = f4[2];
+         }
+         display.options.glassRoughness = dmd->FloatAttribute("GlassRoughness", 0.f);
+         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("GlassAmbient"), f4, 3))
+         {
+            display.options.glassAmbientR = f4[0];
+            display.options.glassAmbientG = f4[1];
+            display.options.glassAmbientB = f4[2];
+         }
+         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("GlassArea"), f4, 4))
+         {
+            display.options.glassAreaX = static_cast<int>(f4[0]);
+            display.options.glassAreaY = static_cast<int>(f4[1]);
+            display.options.glassAreaW = static_cast<int>(f4[2]);
+            display.options.glassAreaH = static_cast<int>(f4[3]);
+         }
+         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("GlassPad"), f4, 4))
+         {
+            display.options.glassPadL = f4[0];
+            display.options.glassPadT = f4[1];
+            display.options.glassPadR = f4[2];
+            display.options.glassPadB = f4[3];
+         }
+         if (const tinyxml2::XMLElement* glassImage = dmd->FirstChildElement("GlassImage"))
+            if (const char* const value = glassImage->Attribute("Value"))
+               display.glassImage = base64_decode(value, strlen(value));
+      }
+   }
+   return result;
+}
+
 B2STable::B2STable(const tinyxml2::XMLNode& root) noexcept
    : m_version(GetStringAttribute(root, ""s, "Version"s, ""s))
    , m_name(GetStringAttribute(root, "Name"s, "Value"s, ""s))
@@ -1080,66 +1225,7 @@ B2STable::B2STable(const tinyxml2::XMLNode& root) noexcept
       }
    }
 
-   // Optional plugin-authored <Displays> element (ignored by other B2S tools): its <DMD> children
-   // declare DMD overlays; other display kinds (CRT/LCD) may be added as children later
-   if (const tinyxml2::XMLElement* displays = GetNode(root, "Displays"s))
-   {
-      for (const tinyxml2::XMLElement* dmd = displays->FirstChildElement("DMD"); dmd != nullptr; dmd = dmd->NextSiblingElement("DMD"))
-      {
-         B2SDMDDisplay& display = m_dmdDisplays.emplace_back();
-         const char* const target = dmd->Attribute("Target");
-         display.target = target != nullptr && string_to_lower(target) == "scoreview"s ? 1 : 0;
-         if (const char* const source = dmd->Attribute("Source"); source != nullptr)
-            display.source = source;
-         display.x = dmd->IntAttribute("X", 0);
-         display.y = dmd->IntAttribute("Y", 0);
-         display.w = dmd->IntAttribute("W", 0);
-         display.h = dmd->IntAttribute("H", 0);
-         display.options.style = PinballPlugin::OverlayDisplayStyleIndex(dmd->Attribute("Style"));
-         float f4[4];
-         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("Dots"), f4, 2))
-         {
-            display.options.sizeW = static_cast<int>(f4[0]);
-            display.options.sizeH = static_cast<int>(f4[1]);
-         }
-         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("Tint"), f4, 3))
-         {
-            display.options.tintR = f4[0];
-            display.options.tintG = f4[1];
-            display.options.tintB = f4[2];
-         }
-         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("GlassTint"), f4, 3))
-         {
-            display.options.glassTintR = f4[0];
-            display.options.glassTintG = f4[1];
-            display.options.glassTintB = f4[2];
-         }
-         display.options.glassRoughness = dmd->FloatAttribute("GlassRoughness", 0.f);
-         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("GlassAmbient"), f4, 3))
-         {
-            display.options.glassAmbientR = f4[0];
-            display.options.glassAmbientG = f4[1];
-            display.options.glassAmbientB = f4[2];
-         }
-         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("GlassArea"), f4, 4))
-         {
-            display.options.glassAreaX = static_cast<int>(f4[0]);
-            display.options.glassAreaY = static_cast<int>(f4[1]);
-            display.options.glassAreaW = static_cast<int>(f4[2]);
-            display.options.glassAreaH = static_cast<int>(f4[3]);
-         }
-         if (PinballPlugin::OverlayParseFloats(dmd->Attribute("GlassPad"), f4, 4))
-         {
-            display.options.glassPadL = f4[0];
-            display.options.glassPadT = f4[1];
-            display.options.glassPadR = f4[2];
-            display.options.glassPadB = f4[3];
-         }
-         if (const tinyxml2::XMLElement* glassImage = dmd->FirstChildElement("GlassImage"))
-            if (const char* const value = glassImage->Attribute("Value"))
-               display.glassImage = base64_decode(value, strlen(value));
-      }
-   }
+   m_dmdDisplays = ReadDMDDisplays(root);
 
    // Score digit numbering: displays without an explicit B2SStartDigit are numbered sequentially
    // over all Score nodes in file order (both backglass and DMD parents share the same counter)

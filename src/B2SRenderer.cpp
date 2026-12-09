@@ -22,7 +22,24 @@ static inline float InvsRGB(const float x) { return (x <= 0.04045f) ? (x * (floa
 
 MSGPI_BOOL_VAL_SETTING(showGrillProp, "ShowGrill", "Show Grill", "Show Grill", true, false);
 MSGPI_BOOL_VAL_SETTING(upgradedSegRenderingProp, "UpgradedSegmentRendering", "Upgraded segment rendering",
-   "Render LED score displays with the upgraded segment renderer (turn off for the original B2S segment rendering)", true, false); // B2S Pro: default off, matching the B2S Server look
+   "Render LED score displays with the upgraded segment renderer (turn off for the original B2S segment rendering)", true, false);
+
+// The backglass and score view images keep their shape in their window: the drawing surface is padded to
+// the window shape, the images are scaled by a uniform factor and the leftover area is kept black. The
+// setting is a percentage of this fit: 0 stretches the images over the whole window (plain B2S, no black
+// area), 100 keeps the aspect ratio fully, in between the black area and the leftover distortion are
+// applied that part of the way
+MSGPI_INT_VAL_SETTING(keepAspectRatioProp, "KeepAspectRatioPercent", "Keep aspect ratio (%)",
+   "Fit the backglass and score view images in their window at their authored aspect ratio, leaving the "
+   "leftover area black: 100 keeps the aspect ratio fully (the image is never distorted, the black area is "
+   "at its widest), 0 turns it off and stretches the images over the whole window, in between the padding "
+   "and the leftover distortion are applied that part of the way (50: half the black area, half the "
+   "distortion)", true, 0, 100, 0);
+
+// The black area of the fit goes top and bottom (centered) or all on top (content on the floor)
+MSGPI_BOOL_VAL_SETTING(centerVerticallyProp, "CenterVertically", "Center vertically",
+   "Center the images vertically in the black area left by 'Keep aspect ratio' (turn off to put them on the "
+   "floor). At 0 the black area is empty, at 50 its half width goes above the image", true, false); // B2S Pro: default off, matching the B2S Server look
 
 static const char* dualModeValues[] = { "Authentic", "Fantasy" };
 MSGPI_ENUM_VAL_SETTING(dualModeProp, "DualMode", "Dual Mode", "Active mode for dual backglasses (authentic or fantasy)", true, 1, 2, dualModeValues, 1);
@@ -99,9 +116,15 @@ B2SRenderer::~B2SRenderer()
    for (auto& [key, mask] : m_proBallMasks)
       if (mask.frame != nullptr)
          DeleteTexture(mask.frame);
+   for (auto& [key, path] : m_proPathFrames)
+      if (path.frame != nullptr)
+         DeleteTexture(path.frame);
    for (auto& [key, digit] : m_proDigits)
       if (digit.tex != nullptr)
          DeleteTexture(digit.tex);
+   for (auto& [key, gap] : m_proReelGaps)
+      if (gap.tex != nullptr)
+         DeleteTexture(gap.tex);
    for (auto& [key, state] : m_legacySegDisplays)
       for (VPXTexture tex : state.warped)
          if (tex != nullptr)
@@ -118,6 +141,8 @@ void B2SRenderer::RegisterSettings(const MsgPluginAPI* const msgApi, unsigned in
    msgApi->RegisterSetting(endpointId, &showGrillProp);
    msgApi->RegisterSetting(endpointId, &dualModeProp);
    msgApi->RegisterSetting(endpointId, &upgradedSegRenderingProp);
+   msgApi->RegisterSetting(endpointId, &keepAspectRatioProp);
+   msgApi->RegisterSetting(endpointId, &centerVerticallyProp);
 }
 
 namespace
@@ -128,6 +153,10 @@ namespace
    void MSGPIAPI DualModeSet(void*, int v) { dualModeProp_Set(v); }
    int MSGPIAPI UpgradedSegGet(void*) { return upgradedSegRenderingProp_Get(); }
    void MSGPIAPI UpgradedSegSet(void*, int v) { upgradedSegRenderingProp_Set(v); }
+   int MSGPIAPI KeepAspectRatioGet(void*) { return keepAspectRatioProp_Get(); }
+   void MSGPIAPI KeepAspectRatioSet(void*, int v) { keepAspectRatioProp_Set(v); }
+   int MSGPIAPI CenterVerticallyGet(void*) { return centerVerticallyProp_Get(); }
+   void MSGPIAPI CenterVerticallySet(void*, int v) { centerVerticallyProp_Set(v); }
 }
 
 int B2SRenderer::FillSettingsItems(PagedUIItemDef* items)
@@ -153,7 +182,102 @@ int B2SRenderer::FillSettingsItems(PagedUIItemDef* items)
    items[2].tooltip = "Render LED score displays with the upgraded segment renderer (turn off for the original B2S segment rendering)";
    items[2].storage = PAGEDUI_STORAGE_HOST;
    items[2].boolProp = { 1, &UpgradedSegGet, &UpgradedSegSet };
-   return 3;
+   items[3] = {};
+   items[3].type = PAGEDUI_ITEM_INT;
+   items[3].id = "KeepAspectRatioPercent";
+   items[3].label = "Keep aspect ratio";
+   items[3].tooltip = "Fit the backglass and score view images in their window at their authored aspect ratio, leaving the "
+      "leftover area black: 100 keeps the aspect ratio fully (the image is never distorted, the black area is at its widest), "
+      "0 turns it off and stretches the images over the whole window, in between the black area and the leftover distortion "
+      "are applied that part of the way (50: half the black area, half the distortion)";
+   items[3].storage = PAGEDUI_STORAGE_HOST;
+   items[3].intProp = { 0, 100, 0, "%d %%", &KeepAspectRatioGet, &KeepAspectRatioSet };
+   items[4] = {};
+   items[4].type = PAGEDUI_ITEM_BOOL;
+   items[4].id = "CenterVertically";
+   items[4].label = "Center vertically";
+   items[4].tooltip = "Center the images vertically in the black area left by 'Keep aspect ratio' (turn off to put them on the floor). At 0 the black area is empty, at 50 its half width goes above the image";
+   items[4].storage = PAGEDUI_STORAGE_HOST;
+   items[4].boolProp = { 1, &CenterVerticallyGet, &CenterVerticallySet };
+   return 5;
+}
+
+// KeepAspectRatio rendering: the host stretches the source surface (the fictitious screen the plugin draws
+// on) over the whole window, each axis on its own. The surface is therefore padded to the window shape, so
+// that both axes scale by the very same factor: the authored content keeps its shape (a round bulb stays
+// round, the image is not stretched) and the padding stays black. Nothing else has to be known by the
+// drawing code, it keeps working in the image authored units.
+//
+// The setting is a percentage of this fit: the padding the full fit needs is applied that part of the way,
+// which takes both axes scale factors from the window/image ratio to 1 and the black area from nothing to
+// its full width, the two ends met at 0 (plain stretch) and 100 (aspect ratio fully kept).
+void B2SRenderer::FitSurfaceToWindow(VPXRenderContext2D* ctx, const float contentW, const float contentH)
+{
+   m_padW = m_padH = 0.f;
+   const int keep = keepAspectRatioProp_Get();
+   if (keep <= 0 || contentW <= 0.f || contentH <= 0.f || ctx->outWidth <= 0.f || ctx->outHeight <= 0.f)
+   {
+      ctx->srcWidth = contentW;
+      ctx->srcHeight = contentH;
+      m_contentW = contentW;
+      m_contentH = contentH;
+      m_layoutOY = 0.f;
+      m_layoutOX = 0.f;
+      return;
+   }
+
+   const float wndAspect = ctx->outWidth / ctx->outHeight;
+   const bool wideContent = (contentW / contentH > wndAspect);
+   const float fitW = wideContent ? contentW : contentH * wndAspect;
+   const float fitH = wideContent ? contentW / wndAspect : contentH;
+   const float part = (keep >= 100) ? 1.f : (0.01f * static_cast<float>(keep));
+   ctx->srcWidth = m_padW = contentW + part * (fitW - contentW);
+   ctx->srcHeight = m_padH = contentH + part * (fitH - contentH);
+   m_contentW = contentW;
+   m_contentH = contentH;
+   // Vertical placement of the content in the surface: centered, or stuck on the floor. The content is drawn
+   // from the top of the surface, so the placement is the black area taken above it
+   m_layoutOY = centerVerticallyProp_Get() ? 0.5f * (m_padH - contentH) : m_padH - contentH;
+   // Horizontal placement is centered, there is nothing to choose: the image is centered on its axis of
+   // authoring, the only case where a horizontal black area shows is a window wider than the image
+   m_layoutOX = 0.5f * (m_padW - contentW);
+}
+
+// The padding is painted over once the frame is drawn: animations, illuminations and score displays are
+// authored on the image and may spill in the area kept for the borders, which stays black
+void B2SRenderer::RenderAspectPadding(VPXRenderContext2D* ctx)
+{
+   const float left = m_layoutOX;
+   const float top = m_layoutOY;
+   const float bottom = m_padH - m_layoutOY - m_contentH;
+   const float right = m_padW - m_layoutOX - m_contentW;
+   if (left <= 0.f && right <= 0.f && top <= 0.f && bottom <= 0.f)
+      return;
+
+   if (m_blackTexture == nullptr)
+   {
+      static const uint8_t black[4] = { 0, 0, 0, 255 };
+      m_vpxApi->UpdateTexture(&m_blackTexture, 1, 1, VPXTextureFormat::VPXTEXFMT_sRGBA8, black);
+      if (m_blackTexture == nullptr)
+         return; // Texture upload failed, keep the padding as it is
+   }
+
+   const auto drawBar = [this, ctx](const float x, const float y, const float w, const float h)
+   {
+      ctx->DrawImage(ctx, m_blackTexture, 0.f, 0.f, 0.f, 1.f, // Opaque black
+         0.f, 0.f, 1.f, 1.f, // The 1x1 texture, fully sampled
+         0.f, 0.f, 0.f, // No pivot, no rotation
+         x, y, w, h);
+   };
+
+   if (top > 0.f)
+      drawBar(0.f, 0.f, ctx->srcWidth, top);
+   if (bottom > 0.f)
+      drawBar(0.f, m_layoutOY + m_contentH, ctx->srcWidth, bottom);
+   if (left > 0.f)
+      drawBar(0.f, m_layoutOY, left, m_contentH);
+   if (right > 0.f)
+      drawBar(m_layoutOX + m_contentW, m_layoutOY, right, m_contentH);
 }
 
 void B2SRenderer::OnStateSrcChanged(const std::vector<StateSrcId>& items)
@@ -376,14 +500,40 @@ void B2SRenderer::RenderBulbs(VPXRenderContext2D* ctx, const B2SServer* server, 
    }
 }
 
+// B2S Pro switch zone light (B2SData.TurnOnSwitchZoneLights / ExpireSwitchZoneLights): while its time
+// runs the picture is shown; the state the other sources gave it is kept and shown again afterwards
+static void ApplySwitchZoneLight(B2SBulb& bulb)
+{
+   if (bulb.m_zoneLightUntil == std::chrono::steady_clock::time_point {})
+      return;
+   if (std::chrono::steady_clock::now() >= bulb.m_zoneLightUntil)
+   {
+      bulb.m_zoneLightUntil = {};
+      return;
+   }
+   bulb.m_zoneLightUnforced = bulb.m_brightness;
+   bulb.m_zoneLightForced = true;
+   bulb.m_brightness = 1.f;
+}
+
 void B2SRenderer::UpdateBulb(const B2SServer* server, B2SBulb& bulbRef, float elapsed)
 {
+   // The state update continues from the picture's own state, not from a switch zone light
+   if (bulbRef.m_zoneLightForced)
+   {
+      bulbRef.m_brightness = bulbRef.m_zoneLightUnforced;
+      bulbRef.m_zoneLightForced = false;
+   }
    // B2S Pro: native rotation and pivot pictures take their visibility and angle from the B2S Pro runtime
    if (bulbRef.m_pro && bulbRef.m_pro->rt.driven)
    {
       bulbRef.m_brightness = bulbRef.m_pro->rt.visible ? 1.f : 0.f;
       // VisualRotationAngle: rotation plus the rolling angle of a rolling motion path picture
       bulbRef.m_drawRotation = bulbRef.m_pro->rt.angle + (bulbRef.m_pro->motionPathRollEnabled ? bulbRef.m_pro->rt.motion.rollAngle : 0.f);
+      // B2S Pro Path Animation: turned to follow its path (PathAnimAngle)
+      if (bulbRef.m_pro->rt.pathTurned)
+         bulbRef.m_drawRotation += bulbRef.m_pro->rt.pathAngle;
+      ApplySwitchZoneLight(bulbRef);
       return;
    }
    {
@@ -462,6 +612,7 @@ void B2SRenderer::UpdateBulb(const B2SServer* server, B2SBulb& bulbRef, float el
          UpdateProBulbVisibility(*bulb, elapsed);
       bulb->m_drawRotation = rotation;
    }
+   ApplySwitchZoneLight(bulbRef);
 }
 
 // B2S Pro: switch light hold and flasher pulse (B2SPictureBox.Visible / formBackglass.SetTesterSwitchState)
@@ -524,7 +675,7 @@ void B2SRenderer::DrawProBulb(VPXRenderContext2D* ctx, const B2SBulb& bulb)
          const ProRect r = B2SProMotionSystem::SourceRect(bulb);
          const VPXTextureInfo* const tex = GetTextureInfo(source);
          ctx->DrawImage(ctx, source, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, static_cast<float>(tex->width), static_cast<float>(tex->height), static_cast<float>(tex->width) * 0.5f,
-            static_cast<float>(tex->height) * 0.5f, B2SProMotionSystem::SourceRollAngle(bulb), r.x, r.y, r.w, r.h);
+            static_cast<float>(tex->height) * 0.5f, B2SProMotionSystem::SourceRollAngle(bulb), ContentX(r.x), ContentY(r.y), r.w, r.h);
       }
    }
    if (bulb.m_brightness <= 0.f)
@@ -533,7 +684,7 @@ void B2SRenderer::DrawProBulb(VPXRenderContext2D* ctx, const B2SBulb& bulb)
    {
       if (pro.separateLightLayer && bulb.m_image)
          DrawProImage(ctx, bulb, bulb.m_image);
-      m_proLighting.DrawLight(ctx, bulb, m_b2s->m_backglassIlluminations, ActiveDualMode(), bulb.m_brightness);
+      m_proLighting.DrawLight(ctx, bulb, m_b2s->m_backglassIlluminations, ActiveDualMode(), bulb.m_brightness, m_layoutOX, m_layoutOY);
       return;
    }
    VPXTexture texture = pro.rt.motion.image ? pro.rt.motion.image : bulb.m_image;
@@ -588,8 +739,33 @@ bool B2SRenderer::DrawProMaskedBall(VPXRenderContext2D* ctx, const B2SBulb& bulb
          pa = static_cast<uint8_t>((pa * alpha + 127) / 255);
       }
    UpdateTexture(&mask.frame, fw, fh, VPXTEXFMT_sRGBA8, frame.data());
-   ctx->DrawImage(ctx, mask.frame, 1.f, 1.f, 1.f, bulb.m_brightness, 0.f, 0.f, static_cast<float>(fw), static_cast<float>(fh), 0.f, 0.f, 0.f, static_cast<float>(left),
-      static_cast<float>(top), static_cast<float>(fw), static_cast<float>(fh));
+   ctx->DrawImage(ctx, mask.frame, 1.f, 1.f, 1.f, bulb.m_brightness, 0.f, 0.f, static_cast<float>(fw), static_cast<float>(fh), 0.f, 0.f, 0.f, ContentX(static_cast<float>(left)),
+      ContentY(static_cast<float>(top)), static_cast<float>(fw), static_cast<float>(fh));
+   return true;
+}
+
+// B2S Pro Path Animation: formBackglass.DrawTurnedPathSnippet. A uniformly stretched window draws the
+// turned snippet with the GPU rotation (the same shape); otherwise it is rendered in window pixels so it
+// stays a true rectangle at any heading, then drawn over the matching surface area.
+bool B2SRenderer::DrawProTurnedPath(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPXTexture texture)
+{
+   ProPathFrame& path = m_proPathFrames[&bulb];
+   if (path.source != texture)
+   {
+      path.source = texture;
+      path.image = {};
+      B2SProDynamicLighting::ReadTexture(texture, path.image);
+   }
+   if (path.image.w <= 0 || path.image.h <= 0 || ctx->srcWidth <= 0.f || ctx->srcHeight <= 0.f || ctx->outWidth <= 0.f || ctx->outHeight <= 0.f)
+      return false;
+   int left, top, fw, fh;
+   vector<uint8_t> frame;
+   if (!B2SProDynamicLighting::PathScreenFrame(bulb, path.image, m_layoutOX, m_layoutOY, left, top, fw, fh, frame))
+      return false;
+   UpdateTexture(&path.frame, fw, fh, VPXTEXFMT_sRGBA8, frame.data());
+   const float sx = ctx->outWidth / ctx->srcWidth, sy = ctx->outHeight / ctx->srcHeight;
+   ctx->DrawImage(ctx, path.frame, 1.f, 1.f, 1.f, bulb.m_brightness, 0.f, 0.f, static_cast<float>(fw), static_cast<float>(fh), 0.f, 0.f, 0.f, static_cast<float>(left) / sx,
+      static_cast<float>(top) / sy, static_cast<float>(fw) / sx, static_cast<float>(fh) / sy);
    return true;
 }
 
@@ -598,6 +774,8 @@ void B2SRenderer::DrawProImage(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPX
    if (texture == nullptr)
       return;
    if (bulb.m_pro && bulb.m_pro->physicsBall && !bulb.m_pro->physicsSelectionMaskPng.empty() && bulb.m_pro->rt.motion.active && DrawProMaskedBall(ctx, bulb, texture))
+      return;
+   if (m_drawingBackglass && bulb.m_pro && bulb.m_pro->rt.pathAnim && bulb.m_pro->rt.pathTurned && !B2SProDynamicLighting::IsViewScaleUniform() && DrawProTurnedPath(ctx, bulb, texture))
       return;
    const VPXTextureInfo* const tex = GetTextureInfo(texture);
    // Native rotation and pivots turn around their pivot point; rolling motion pictures around their center
@@ -615,7 +793,7 @@ void B2SRenderer::DrawProImage(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPX
       h = m.h;
    }
    ctx->DrawImage(ctx, texture, 1.f, 1.f, 1.f, bulb.m_brightness, 0.f, 0.f, static_cast<float>(tex->width), static_cast<float>(tex->height), static_cast<float>(tex->width) * pivotU,
-      static_cast<float>(tex->height) * pivotV, bulb.m_drawRotation, x, y, w, h);
+      static_cast<float>(tex->height) * pivotV, bulb.m_drawRotation, ContentX(x), ContentY(y), w, h);
 }
 
 void B2SRenderer::DrawBulbImage(VPXRenderContext2D* ctx, const B2SBulb& bulbRef)
@@ -635,7 +813,7 @@ void B2SRenderer::DrawBulbImage(VPXRenderContext2D* ctx, const B2SBulb& bulbRef)
          ctx->DrawImage(ctx, bulb->m_offImage, bulb->m_lightColor.x, bulb->m_lightColor.y, bulb->m_lightColor.z, 1.f,
             0.f, 0.f, static_cast<float>(bulbTex->width), static_cast<float>(bulbTex->height),
             static_cast<float>(bulbTex->width) * pivotU, static_cast<float>(bulbTex->height) * pivotV, rotation,
-            static_cast<float>(bulb->m_locationX), static_cast<float>(bulb->m_locationY), static_cast<float>(bulb->m_width), static_cast<float>(bulb->m_height));
+            ContentX(static_cast<float>(bulb->m_locationX)), ContentY(static_cast<float>(bulb->m_locationY)), static_cast<float>(bulb->m_width), static_cast<float>(bulb->m_height));
       }
       if (bulb->m_image)
       {
@@ -643,7 +821,7 @@ void B2SRenderer::DrawBulbImage(VPXRenderContext2D* ctx, const B2SBulb& bulbRef)
          ctx->DrawImage(ctx, bulb->m_image, bulb->m_lightColor.x, bulb->m_lightColor.y, bulb->m_lightColor.z, bulb->m_brightness,
             0.f, 0.f, static_cast<float>(bulbTex->width), static_cast<float>(bulbTex->height),
             static_cast<float>(bulbTex->width) * pivotU, static_cast<float>(bulbTex->height) * pivotV, rotation,
-            static_cast<float>(bulb->m_locationX), static_cast<float>(bulb->m_locationY), static_cast<float>(bulb->m_width), static_cast<float>(bulb->m_height));
+            ContentX(static_cast<float>(bulb->m_locationX)), ContentY(static_cast<float>(bulb->m_locationY)), static_cast<float>(bulb->m_width), static_cast<float>(bulb->m_height));
       }
    }
 }
@@ -829,6 +1007,15 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
       if (server != nullptr && server->GetScriptedLampState(reel.m_reelIlluB2SID, scriptedIllu, &illuLampStamp) && illuLampStamp > reel.m_reelIlluStamp)
          illuState = scriptedIllu;
       const bool illuminated = reel.m_reelIlluB2SID > 0 && (reel.m_reelIlluB2SValue > 0 ? (static_cast<int>(illuState) == reel.m_reelIlluB2SValue) : (illuState != 0.f));
+      // B2S Pro (B2SReelBox.DrawAvailableReelImage): a lit reel without a lit picture shows the plain
+      // one. Legacy files keep the reference lookup (lit pictures only).
+      const auto reelImageOf = [&](int d) -> const B2SReelImage*
+      {
+         const B2SReelImage* r = m_b2s->m_reels.GetImage(reel.m_reelType, d, illuminated, reel.m_reelIlluImageSet);
+         if (r == nullptr && illuminated && m_b2s->m_unifiedLayerDeck)
+            r = m_b2s->m_reels.GetImage(reel.m_reelType, d);
+         return r;
+      };
       vector<char> hold(static_cast<size_t>(std::max(0, reel.m_digits)), 0);
       bool lowerWrapPending = false;
       for (int i = reel.m_digits - 1; i >= 0; i--)
@@ -870,14 +1057,18 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
                int shownDigit = digit;
                int intermediate = 0;
                B2SReelDigit& st = m_reelDigits[index];
-               const B2SReelImage* cur = m_b2s->m_reels.GetImage(reel.m_reelType, st.Current(), illuminated, reel.m_reelIlluImageSet);
+               const B2SReelImage* cur = reelImageOf(st.Current());
                const int intermediates = cur ? cur->m_countOfIntermediate : 0;
                st.SetIlluminated(illuminated, intermediates);
                // Player displays are updated from decoded pinmame frames so they always roll;
                // script driven displays roll when B2SSetScore/B2SSetReel raised the roll flag.
                // LED image displays never roll (B2SReelBox::isLED).
                st.SetTarget(digit, reel.m_scoreType == B2SScoreRenderer::Reel && (reel.m_b2sPlayerNo != 0 || server->ConsumeScoreDigitRoll(index)));
-               if (!hold[static_cast<size_t>(i)] && st.Update(elapsed, scores.m_reelRollingInterval, intermediates, rollUp))
+               // B2S Pro Realistic reel style: the drum turns smoothly instead of showing intermediate images
+               const bool smoothRoll = m_b2s->m_unifiedLayerDeck && reel.m_reel3DEnabled && (reel.m_reel3DStyle == 1 || reel.m_reel3DStyle == 2) && reel.m_scoreType == B2SScoreRenderer::Reel;
+               if (!hold[static_cast<size_t>(i)]
+                  && (smoothRoll ? st.UpdateSmooth(elapsed, ProReelStepMs(scores.m_reelRollingInterval, intermediates), rollUp)
+                                 : st.Update(elapsed, scores.m_reelRollingInterval, intermediates, rollUp)))
                {
                   // Reel roll sound: per-digit Sound1..N attribute, or the display wide Sound attribute
                   const string& soundName
@@ -886,23 +1077,35 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
                      server->B2SPlaySound(soundName);
                }
                shownDigit = st.Current();
-               intermediate = st.Intermediate();
-               const B2SReelImage* reelImage = m_b2s->m_reels.GetImage(reel.m_reelType, shownDigit, illuminated, reel.m_reelIlluImageSet);
+               intermediate = smoothRoll ? 0 : st.Intermediate();
+               const B2SReelImage* reelImage = reelImageOf(shownDigit);
                const VPXTexture texture = (reelImage && intermediate > 0 && intermediate <= static_cast<int>(reelImage->m_intermediates.size()))
                   ? reelImage->m_intermediates[static_cast<size_t>(intermediate - 1)]
                   : nullptr;
                if (reelImage && (texture != nullptr || reelImage->m_image != nullptr))
                {
                   const VPXTexture img = texture != nullptr ? texture : reelImage->m_image;
-                  if (m_b2s->m_unifiedLayerDeck && (reel.m_keepDigitAspect || reel.m_reel3DEnabled || reel.m_hasTransform))
-                     DrawProReelDigit(ctx, reel, i, img, illuminated, x, width); // B2S Pro
+                  if (m_b2s->m_unifiedLayerDeck && (reel.m_keepDigitAspect || reel.m_reel3DEnabled || reel.m_hasTransform || reel.m_digitsOnly))
+                  {
+                     // B2S Pro Realistic reel style: the strip around the shown number (offsets -2..+2) of the same image set
+                     VPXTexture strip[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+                     if (reel.m_reel3DEnabled && (reel.m_reel3DStyle == 1 || reel.m_reel3DStyle == 2) && shownDigit >= 0 && shownDigit <= 9)
+                     {
+                        for (int offset = -2; offset <= 2; offset++)
+                        {
+                           const B2SReelImage* n = offset == 0 ? nullptr : reelImageOf((shownDigit + offset + 10) % 10);
+                           strip[offset + 2] = n ? n->m_image : nullptr;
+                        }
+                     }
+                     DrawProReelDigit(ctx, reel, i, img, illuminated, x, width, strip, smoothRoll ? st.Roll() : 0.0); // B2S Pro
+                  }
                   else
                   {
                      const VPXTextureInfo* texInfo = GetTextureInfo(img);
                      ctx->DrawImage(ctx, img, 1.f, 1.f, 1.f, 1.f, //
                         0.f, 0.f, static_cast<float>(texInfo->width), static_cast<float>(texInfo->height), //
                         0.f, 0.f, 0.f, // No rotation
-                        x, static_cast<float>(reel.m_locY), width, static_cast<float>(reel.m_height));
+                        ContentX(x), ContentY(static_cast<float>(reel.m_locY)), width, static_cast<float>(reel.m_height));
                   }
                }
             }
@@ -962,11 +1165,17 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
                litColor.x, litColor.y, litColor.z, 1.f, 1.f, // Emitter tint, emitter brightness, emitter alpha
                0.f, 0.f, 0.f, 0.f, // Emitter padding (from glass border)
                // Render quad
-               x, ctx->srcHeight - static_cast<float>(reel.m_locY + reel.m_height), width, static_cast<float>(reel.m_height));
+               ContentX(x), ctx->srcHeight - m_layoutOY - static_cast<float>(reel.m_locY + reel.m_height), width, static_cast<float>(reel.m_height));
          }
             break;
          }
       }
+
+      // B2S Pro: the strips between the digits of a 3D reel display get their part of the window overlay, as
+      // the Designer draws it across the whole score (formBackglass ReelGapOverlay), at this score's place
+      if (m_b2s->m_unifiedLayerDeck && reel.m_reel3DEnabled && reel.m_digits > 1
+         && (reel.m_scoreType == B2SScoreRenderer::Reel || reel.m_scoreType == B2SScoreRenderer::LED || reel.m_scoreType == B2SScoreRenderer::ImportedLED))
+         DrawProReelGaps(ctx, reel, width);
    }
 }
 
@@ -1165,15 +1374,21 @@ void B2SRenderer::RenderLegacyScoreDisplay(VPXRenderContext2D* ctx, B2SServer* s
          }
          if (state.warped[k] != nullptr)
             ctx->DrawImage(ctx, state.warped[k], 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, static_cast<float>(state.warpW[k]), static_cast<float>(state.warpH[k]), 0.f, 0.f, 0.f,
-               static_cast<float>(state.warpX[k]), static_cast<float>(state.warpY[k]), static_cast<float>(state.warpW[k]), static_cast<float>(state.warpH[k]));
+               ContentX(static_cast<float>(state.warpX[k])), ContentY(static_cast<float>(state.warpY[k])), static_cast<float>(state.warpW[k]), static_cast<float>(state.warpH[k]));
       }
       return;
    }
    if (dream7)
+   {
+      state.display->SetViewOffset(m_layoutOX, m_layoutOY); // Placed with the KeepAspectRatio placement
       state.display->Render(ctx);
+   }
    else
       for (auto& box : state.boxes)
+      {
+         box->SetViewOffset(m_layoutOX, m_layoutOY);
          box->Render(ctx);
+      }
 }
 
 ProScoreTransform B2SRenderer::ProTransformOf(const B2SScore& score)
@@ -1187,11 +1402,32 @@ ProScoreTransform B2SRenderer::ProTransformOf(const B2SScore& score)
    return transform;
 }
 
+// B2S Pro: the display wide 3D window overlay (Reel3DEffect.CreateWindowOverlay), with the reel dividers
+// centred on the digit boundaries as the digits below are laid out (xi - locX, digit width designW)
+static ProImage ProReelDisplayOverlay(const B2SScore& reel, int designW, int designH)
+{
+   std::vector<double> centers;
+   if (reel.m_reel3DDividerWidth > 0 && reel.m_digits > 1)
+   {
+      const int locX = reel.m_locX - 1;
+      for (int i = 0; i < reel.m_digits - 1; i++)
+      {
+         const int left = static_cast<int>(std::nearbyint(locX + i * (designW + reel.m_spacing / 2.0))) - locX;
+         const int next = static_cast<int>(std::nearbyint(locX + (i + 1) * (designW + reel.m_spacing / 2.0))) - locX;
+         centers.push_back((left + designW + next) / 2.0);
+      }
+   }
+   // The reel glass window is drawn over every reel style once it is in use (B2SReelBox.HasGlassOverlay)
+   const bool glassOverlay = reel.m_reel3DEnabled && !reel.m_reelGlass.OverlayIsNeutral();
+   return ProReel3DWindowOverlay(reel.m_width, designH, reel.m_reel3DDepth, reel.m_reel3DGlass, reel.m_reel3DGlassStyle,
+      centers.empty() ? nullptr : &centers, reel.m_reel3DDividerWidth, glassOverlay ? &reel.m_reelGlass : nullptr);
+}
+
 // B2S Pro: B2SReelBox.OnPaint / DrawReelImage / DrawReelImageCore. The digit image is fitted to the
 // authored digit size (KeepDigitAspect, ReelDigitWidth), given the 3D reel look (Reel3D*), covered
 // by its part of the display wide 3D window overlay, then mapped onto its slice of the rotated or
 // perspective score (ScoreTransform). Rebuilt only when the shown image or the backlight changes.
-void B2SRenderer::DrawProReelDigit(VPXRenderContext2D* ctx, const B2SScore& reel, int digit, VPXTexture image, bool illuminated, float x, float width)
+void B2SRenderer::DrawProReelDigit(VPXRenderContext2D* ctx, const B2SScore& reel, int digit, VPXTexture image, bool illuminated, float x, float width, const VPXTexture* strip, double roll)
 {
    const int digits = std::max(1, reel.m_digits);
    const int designW = std::max(1, static_cast<int>(std::nearbyint((reel.m_width - (digits - 1) * reel.m_spacing / 2.0) / digits)));
@@ -1199,23 +1435,67 @@ void B2SRenderer::DrawProReelDigit(VPXRenderContext2D* ctx, const B2SScore& reel
    // A triggered 3D reel keeps its depth and glass while unlit; its backlight follows the reel light
    const bool backlight = reel.m_reelIlluB2SID <= 0 || illuminated;
    ProDigitCache& cache = m_proDigits[{ &reel, digit }];
-   if (!cache.valid || cache.source != image || cache.backlight != backlight)
+   if (!cache.valid || cache.source != image || cache.backlight != backlight || cache.roll != roll)
    {
       cache.valid = true;
       cache.source = image;
       cache.backlight = backlight;
-      auto it = m_proReelImages.find(image);
-      if (it == m_proReelImages.end())
+      cache.roll = roll;
+      auto decode = [this](VPXTexture tex) -> const ProImage*
       {
-         ProImage decoded;
-         ProReadTexture(image, decoded);
-         it = m_proReelImages.emplace(image, std::move(decoded)).first;
+         if (tex == nullptr)
+            return nullptr;
+         auto it = m_proReelImages.find(tex);
+         if (it == m_proReelImages.end())
+         {
+            ProImage decoded;
+            ProReadTexture(tex, decoded);
+            it = m_proReelImages.emplace(tex, std::move(decoded)).first;
+         }
+         return &it->second;
+      };
+      ProImage content = *decode(image);
+      // Digits only reel: the white paper is see-through (ReelImageSizing.SeeThroughDigit)
+      if (!content.Empty() && reel.m_digitsOnly)
+      {
+         const uint8_t numberRGB[3] = { static_cast<uint8_t>(std::clamp(static_cast<int>(reel.m_digitsColor.x * 255.f + 0.5f), 0, 255)),
+            static_cast<uint8_t>(std::clamp(static_cast<int>(reel.m_digitsColor.y * 255.f + 0.5f), 0, 255)), static_cast<uint8_t>(std::clamp(static_cast<int>(reel.m_digitsColor.z * 255.f + 0.5f), 0, 255)) };
+         ProReelSeeThrough(content, reel.m_hasDigitsColor ? numberRGB : nullptr);
       }
-      ProImage content = it->second;
-      if (!content.Empty() && reel.m_keepDigitAspect)
-         content = reel.m_reelDigitWidth > 0 ? ProReelStretchToWidth(content, designW, designH, reel.m_reelDigitWidth) : ProReelFit(content, designW, designH);
-      if (!content.Empty() && reel.m_reel3DEnabled)
-         content = ProReel3DRender(content, designW, designH, backlight ? reel.m_reel3DBrightness : 0, backlight ? reel.m_reel3DTemperature : 4000, reel.m_reel3DDepth);
+      if (!content.Empty() && reel.m_reel3DEnabled && reel.m_reel3DStyle == 2)
+      {
+         // Behind glass style: the Reel Glass Lab drum with the reel's Backlight brightness and Colour
+         // temperature (B2SReelBox.RenderBehindGlassReel), sized from the original artwork
+         const ProImage* numbers[5];
+         for (int n = 0; n < 5; n++)
+            numbers[n] = n == 2 ? &content : decode(strip ? strip[n] : nullptr);
+         const double glyphWidth = (reel.m_keepDigitAspect && reel.m_reelDigitWidth > 0) ? static_cast<double>(reel.m_reelDigitWidth) : static_cast<double>(static_cast<int>(std::nearbyint(designH * 0.56)));
+         content = ProReelBehindGlassRender(numbers, designW, designH, glyphWidth, reel.m_reelGlass, roll, backlight, std::clamp(reel.m_reel3DBrightness, 0, 400) / 100.0);
+         ProReelGradeTemperature(content, backlight ? reel.m_reel3DTemperature : 4000);
+      }
+      else if (!content.Empty() && reel.m_reel3DEnabled && reel.m_reel3DStyle == 1)
+      {
+         // Realistic style: sized from the original artwork, on its drum (ReelRealistic), with the
+         // reel glass Number size, then the reel glass finish
+         const ProImage* numbers[5];
+         for (int n = 0; n < 5; n++)
+            numbers[n] = n == 2 ? &content : decode(strip ? strip[n] : nullptr);
+         content = ProReelRealisticRender(numbers, designW, designH, reel.m_keepDigitAspect, reel.m_keepDigitAspect ? reel.m_reelDigitWidth : 0,
+            backlight ? reel.m_reel3DBrightness : 0, backlight ? reel.m_reel3DTemperature : 4000, reel.m_reel3DDepth, reel.m_reel3DCurve, reel.m_reel3DShadow, roll,
+            std::clamp(reel.m_reelGlass.numberSize, 50, 150) / 100.0);
+         ProReelGlassFinish(content, reel.m_reelGlass);
+      }
+      else
+      {
+         if (!content.Empty() && reel.m_keepDigitAspect)
+            content = reel.m_reelDigitWidth > 0 ? ProReelStretchToWidth(content, designW, designH, reel.m_reelDigitWidth) : ProReelFit(content, designW, designH);
+         if (!content.Empty() && reel.m_reel3DEnabled)
+         {
+            content = ProReel3DRender(content, designW, designH, backlight ? reel.m_reel3DBrightness : 0, backlight ? reel.m_reel3DTemperature : 4000, reel.m_reel3DDepth);
+            // Classic style: the reel glass finish
+            ProReelGlassFinish(content, reel.m_reelGlass);
+         }
+      }
 
       ProQuad quad {};
       int targetW = designW, targetH = designH;
@@ -1236,7 +1516,7 @@ void B2SRenderer::DrawProReelDigit(VPXRenderContext2D* ctx, const B2SScore& reel
       {
          auto ov = m_proReelOverlays.find(&reel);
          if (ov == m_proReelOverlays.end())
-            ov = m_proReelOverlays.emplace(&reel, ProReel3DWindowOverlay(reel.m_width, designH, reel.m_reel3DDepth, reel.m_reel3DGlass)).first;
+            ov = m_proReelOverlays.emplace(&reel, ProReelDisplayOverlay(reel, designW, designH)).first;
          const ProImage& overlay = ov->second;
          if (!overlay.Empty())
          {
@@ -1269,9 +1549,93 @@ void B2SRenderer::DrawProReelDigit(VPXRenderContext2D* ctx, const B2SScore& reel
    if (cache.tex == nullptr)
       return;
    if (reel.m_hasTransform)
-      ctx->DrawImage(ctx, cache.tex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, cache.w, cache.h, 0.f, 0.f, 0.f, cache.x, cache.y, cache.w, cache.h);
+      ctx->DrawImage(ctx, cache.tex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, cache.w, cache.h, 0.f, 0.f, 0.f, ContentX(cache.x), ContentY(cache.y), cache.w, cache.h);
    else
-      ctx->DrawImage(ctx, cache.tex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, cache.w, cache.h, 0.f, 0.f, 0.f, x, static_cast<float>(reel.m_locY), width, static_cast<float>(reel.m_height));
+      ctx->DrawImage(ctx, cache.tex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, cache.w, cache.h, 0.f, 0.f, 0.f, ContentX(x), ContentY(static_cast<float>(reel.m_locY)), width, static_cast<float>(reel.m_height));
+}
+
+// B2S Pro: formBackglass ReelGapOverlay. The strip between digits i and i + 1 draws the columns of the
+// display wide 3D window overlay that no digit covers (the same overlay and column rounding as
+// DrawProReelDigit), on the gap box or, for a rotated/perspective score, warped onto the gap's quad.
+void B2SRenderer::DrawProReelGaps(VPXRenderContext2D* ctx, const B2SScore& reel, float width)
+{
+   if (reel.m_width <= 2)
+      return;
+   const int digits = std::max(1, reel.m_digits);
+   const int designW = std::max(1, static_cast<int>(std::nearbyint((reel.m_width - (digits - 1) * reel.m_spacing / 2.0) / digits)));
+   const int designH = std::max(1, reel.m_height);
+   auto ov = m_proReelOverlays.find(&reel);
+   if (ov == m_proReelOverlays.end())
+      ov = m_proReelOverlays.emplace(&reel, ProReelDisplayOverlay(reel, designW, designH)).first;
+   const ProImage& overlay = ov->second;
+   if (overlay.Empty())
+      return;
+   const int locX = reel.m_locX - 1;
+   for (int i = 0; i < digits - 1; i++)
+   {
+      const int xi = static_cast<int>(std::nearbyint(locX + i * (designW + reel.m_spacing / 2.0)));
+      const int xn = static_cast<int>(std::nearbyint(locX + (i + 1) * (designW + reel.m_spacing / 2.0)));
+      const int sourceX = std::clamp(xi - locX + designW, 0, overlay.w);
+      const int sourceEnd = std::clamp(xn - locX, sourceX, overlay.w);
+      if (sourceEnd <= sourceX)
+         continue;
+      ProDigitCache& cache = m_proReelGaps[{ &reel, i }];
+      if (!cache.valid)
+      {
+         cache.valid = true;
+         ProQuad quad {};
+         int targetW = sourceEnd - sourceX, targetH = designH;
+         bool drawable = true;
+         if (reel.m_hasTransform)
+         {
+            const ProQuad displayQuad = ProTransformOf(reel).DisplayQuad(static_cast<float>(reel.m_locX), static_cast<float>(reel.m_locY), static_cast<float>(reel.m_width), static_cast<float>(reel.m_height));
+            const float digitU0 = (1.f + static_cast<float>(i) * (static_cast<float>(designW) + static_cast<float>(reel.m_spacing) / 2.f)) / static_cast<float>(reel.m_width);
+            const float gapU0 = std::min(1.f, digitU0 + static_cast<float>(designW) / static_cast<float>(reel.m_width));
+            const float gapU1 = std::min(1.f, (1.f + static_cast<float>(i + 1) * (static_cast<float>(designW) + static_cast<float>(reel.m_spacing) / 2.f)) / static_cast<float>(reel.m_width));
+            drawable = gapU1 > gapU0;
+            if (drawable)
+            {
+               quad = ProSubQuad(displayQuad, gapU0, gapU1, 1.f / static_cast<float>(reel.m_height), 1.f);
+               ProContentSize(quad, targetW, targetH);
+            }
+         }
+         if (drawable)
+         {
+            ProImage flat;
+            flat.Allocate(targetW, targetH);
+            ProDrawScaled(flat, overlay, sourceX, 0.0, sourceEnd - sourceX, overlay.h, 0.0, 0.0, targetW, targetH, false);
+            if (reel.m_hasTransform)
+            {
+               ProImage out;
+               int bx, by;
+               ProWarp(flat, quad, bx, by, out);
+               UpdateTexture(&cache.tex, out.w, out.h, VPXTEXFMT_sRGBA8, out.px.data());
+               cache.x = static_cast<float>(bx);
+               cache.y = static_cast<float>(by);
+               cache.w = static_cast<float>(out.w);
+               cache.h = static_cast<float>(out.h);
+            }
+            else
+            {
+               UpdateTexture(&cache.tex, flat.w, flat.h, VPXTEXFMT_sRGBA8, flat.px.data());
+               cache.w = static_cast<float>(flat.w);
+               cache.h = static_cast<float>(flat.h);
+            }
+         }
+      }
+      if (cache.tex == nullptr)
+         continue;
+      if (reel.m_hasTransform)
+         ctx->DrawImage(ctx, cache.tex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, cache.w, cache.h, 0.f, 0.f, 0.f, ContentX(cache.x), ContentY(cache.y), cache.w, cache.h);
+      else
+      {
+         // Same placement as the digits: digit i ends at x + width, digit i + 1 starts at the next x
+         const float gapX0 = static_cast<float>(reel.m_locX) + static_cast<float>(i) * (width + 0.5f * static_cast<float>(reel.m_spacing)) + width;
+         const float gapX1 = static_cast<float>(reel.m_locX) + static_cast<float>(i + 1) * (width + 0.5f * static_cast<float>(reel.m_spacing));
+         if (gapX1 > gapX0)
+            ctx->DrawImage(ctx, cache.tex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, cache.w, cache.h, 0.f, 0.f, 0.f, ContentX(gapX0), ContentY(static_cast<float>(reel.m_locY)), gapX1 - gapX0, static_cast<float>(reel.m_height));
+      }
+   }
 }
 
 
@@ -1288,8 +1652,8 @@ bool B2SRenderer::RenderBackglass(VPXRenderContext2D* ctx, B2SServer* server)
    m_b2sWidth = bgTexInfo ? static_cast<float>(bgTexInfo->width) : 1024.f;
    m_b2sHeight = (bgTexInfo ? static_cast<float>(bgTexInfo->height) : 768.f) - m_grillCut;
 
-   ctx->srcWidth = m_b2sWidth;
-   ctx->srcHeight = m_b2sHeight;
+   // KeepAspectRatio: the source surface is padded to the window shape, the content keeps its shape on it
+   FitSurfaceToWindow(ctx, m_b2sWidth, m_b2sHeight);
 
    // Update animations
    auto now = std::chrono::steady_clock::now();
@@ -1329,7 +1693,7 @@ bool B2SRenderer::RenderBackglass(VPXRenderContext2D* ctx, B2SServer* server)
             const VPXTextureInfo* texInfo = GetTextureInfo(darkImage.m_image);
             ctx->DrawImage(ctx, darkImage.m_image, 1.f, 1.f, 1.f, 1.f, 0.f, m_grillCut, static_cast<float>(texInfo->width), static_cast<float>(texInfo->height) - m_grillCut, 0.f, 0.f,
                0.f, // No rotation
-               0.f, 0.f, static_cast<float>(texInfo->width), static_cast<float>(texInfo->height) - m_grillCut);
+               ContentX(0.f), ContentY(0.f), static_cast<float>(texInfo->width), static_cast<float>(texInfo->height) - m_grillCut);
          }
       }
       if (onImage.m_image)
@@ -1337,7 +1701,7 @@ bool B2SRenderer::RenderBackglass(VPXRenderContext2D* ctx, B2SServer* server)
          const VPXTextureInfo* texInfo = GetTextureInfo(onImage.m_image);
          ctx->DrawImage(ctx, onImage.m_image, 1.f, 1.f, 1.f, onImage.m_brightness, 0.f, m_grillCut, static_cast<float>(texInfo->width), static_cast<float>(texInfo->height) - m_grillCut, 0.f,
             0.f, 0.f, // No rotation
-            0.f, 0.f, static_cast<float>(texInfo->width), static_cast<float>(texInfo->height) - m_grillCut);
+            ContentX(0.f), ContentY(0.f), static_cast<float>(texInfo->width), static_cast<float>(texInfo->height) - m_grillCut);
       }
    };
 
@@ -1348,6 +1712,8 @@ bool B2SRenderer::RenderBackglass(VPXRenderContext2D* ctx, B2SServer* server)
       // B2S Pro: unified layer deck
       if (m_b2s->m_hasCanvasBacking)
          FillBacking(ctx, m_b2s->m_canvasBacking);
+      // Window pixels per authored pixel (Path Animation turned snippets keep their true shape)
+      B2SProDynamicLighting::SetViewScale(ctx->srcWidth > 0.f ? ctx->outWidth / ctx->srcWidth : 1.f, ctx->srcHeight > 0.f ? ctx->outHeight / ctx->srcHeight : 1.f);
       RenderProDeck(ctx, server, m_b2s->m_backglassIlluminations, m_b2s->m_backglassScores, elapsed, dualMode, m_b2s->m_canvasLayerPosition, true, drawCanvas);
    }
    else
@@ -1362,6 +1728,8 @@ bool B2SRenderer::RenderBackglass(VPXRenderContext2D* ctx, B2SServer* server)
                                                                 : m_b2s->m_backglassOnImage.m_image;
    RenderDisplays(ctx, server, 0, backImage);
 
+   RenderAspectPadding(ctx);
+
    return true;
 }
 
@@ -1371,8 +1739,8 @@ bool B2SRenderer::RenderScoreView(VPXRenderContext2D* ctx, B2SServer* server)
       return false;
 
    // Update to latest settings state
-   ctx->srcWidth = m_dmdWidth;
-   ctx->srcHeight = m_dmdHeight;
+   // KeepAspectRatio: the source surface is padded to the window shape, the content keeps its shape on it
+   FitSurfaceToWindow(ctx, m_dmdWidth, m_dmdHeight);
 
    // Update animations
    auto now = std::chrono::steady_clock::now();
@@ -1387,7 +1755,7 @@ bool B2SRenderer::RenderScoreView(VPXRenderContext2D* ctx, B2SServer* server)
          ctx->DrawImage(ctx, m_b2s->m_dmdImage.m_image, 1.f, 1.f, 1.f, 1.f,
             0.f, 0.f, m_dmdWidth, m_dmdHeight,
             0.f, 0.f, 0.f, // No rotation
-            0.f, 0.f, m_dmdWidth, m_dmdHeight);
+            ContentX(0.f), ContentY(0.f), m_dmdWidth, m_dmdHeight);
    };
 
    m_drawingBackglass = false;
@@ -1407,6 +1775,8 @@ bool B2SRenderer::RenderScoreView(VPXRenderContext2D* ctx, B2SServer* server)
       RenderScores(ctx, server, m_b2s->m_dmdScores, elapsed);
    }
    RenderDisplays(ctx, server, 1, m_b2s->m_dmdImage.m_image);
+
+   RenderAspectPadding(ctx);
 
    return true;
 }
@@ -1529,6 +1899,7 @@ void B2SRenderer::RenderDisplays(VPXRenderContext2D* ctx, B2SServer* server, int
          continue;
       while (i >= m_dmdOverlays.size())
          m_dmdOverlays.emplace_back(std::make_unique<DMDOverlay::Renderer>(m_vpxApi, m_resURIResolver));
+      m_dmdOverlays[i]->SetViewOffset(m_layoutOX, m_layoutOY); // Placed with the KeepAspectRatio placement
       m_dmdOverlays[i]->Render(ctx, displays[i], backImage);
    }
 }

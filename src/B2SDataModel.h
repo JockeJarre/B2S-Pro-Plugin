@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <unordered_map>
 
 #include "common.h"
@@ -86,6 +87,10 @@ public:
    void SetTarget(int value, bool animate);
    // Advances the rolling animation; returns true each time a reel step completes (=> play the reel sound)
    bool Update(float elapsedInS, int rollingIntervalMs, int intermediates, bool rollUp);
+   // B2S Pro Realistic reel style: the drum turns smoothly, one step taking stepMs (no intermediate
+   // images); returns true each time a step completes
+   bool UpdateSmooth(float elapsedInS, double stepMs, bool rollUp);
+   double Roll() const { return m_roll; } // -1..1, how far the drum has turned toward the next (+) / previous (-) number
    int Current() const { return m_current; }
    int Intermediate() const { return m_intermediate; } // 0 = digit image, n > 0 = intermediate image n
    bool IsRolling() const { return m_rolling; }
@@ -101,6 +106,8 @@ private:
    int m_intermediate = 0;
    int m_settle = 0; // Settle ticks between two digit steps
    float m_accMs = 0.f;
+   double m_smoothMs = 0.0;
+   double m_roll = 0.0;
    bool m_rolling = false;
    bool m_illuminated = false;
 };
@@ -119,6 +126,38 @@ enum class B2SScoreType
    Credits = 2
 };
 
+
+// B2S Pro reel glass sliders (shared ReelBehindGlass.Settings, the Reel Glass Lab), used by every 3D
+// reel style. Absent attributes: the lab defaults for the Behind glass style, otherwise neutral.
+struct B2SReelGlass
+{
+   int reflection = 100; // Glass reflection, 0 to 300
+   int angle = 50;       // Reflection angle, -50 to 50
+   int shadow = 118;     // Shadow under the window edge, 0 to 200
+   int setBack = 0;      // Reels set back (dark gap), 0 to 200
+   int softness = 3;     // Softness behind the glass, 0 to 200
+   int brightness = 100; // Reel brightness, 40 to 160
+   int warmth = 100;     // Paper warmth (cream), 0 to 200
+   int curve = 60;       // Drum curve, 0 to 200
+   int numberSize = 87;  // Number size, 50 to 150
+
+   // Settings.Neutral: changes nothing
+   static B2SReelGlass Neutral()
+   {
+      B2SReelGlass n;
+      n.reflection = 0;
+      n.shadow = 0;
+      n.setBack = 0;
+      n.softness = 0;
+      n.brightness = 100;
+      n.warmth = 0;
+      n.numberSize = 100;
+      return n;
+   }
+   bool FinishIsNeutral() const { return softness == 0 && brightness == 100 && warmth == 0; }
+   bool OverlayIsNeutral() const { return reflection == 0 && shadow == 0 && setBack == 0; }
+   void Clamp();
+};
 
 class B2SScore final
 {
@@ -158,11 +197,20 @@ public:
    // B2S Pro score attributes (used for B2S Pro files only)
    const bool m_keepDigitAspect;
    const int m_reelDigitWidth;
+   const bool m_digitsOnly; // B2S Pro "Digits only" reel (ReelDigitsOnly): see-through paper, no 3D look
+   const bool m_hasDigitsColor; // ReelDigitsColor present: the digits take m_digitsColor
+   const vec4 m_digitsColor;
    const bool m_reel3DEnabled;
    const int m_reel3DBrightness;
    const int m_reel3DTemperature;
    const int m_reel3DDepth;
    const int m_reel3DGlass;
+   const int m_reel3DStyle; // 0 Classic, 1 Realistic (ReelRealistic), 2 Behind glass (ReelBehindGlass)
+   const int m_reel3DCurve;
+   const int m_reel3DShadow;
+   const int m_reel3DGlassStyle; // 0 the original reflection lines, 1 soft wide, 2 soft streaks (ReelGlass)
+   const int m_reel3DDividerWidth; // B2S Pro reel dividers: line width in design pixels, 0 = off (Reel3DDividers)
+   const B2SReelGlass m_reelGlass; // B2S Pro reel glass sliders (ReelGlass* attributes)
    float m_rotationAngle = 0.f;
    float m_perspectiveDepth = 0.f;
    float m_perspectiveLeftScale = 1.f;
@@ -312,6 +360,11 @@ public:
    uint64_t m_pulseLastStamp = 0;
    double m_switchHoldUntilMs = 0.0;
    bool m_switchLastClosed = false;
+   // B2S Pro switch zone light (B2SData.TurnOnSwitchZoneLights): shown until this time; the state the
+   // other sources give it is kept apart and takes over again when the time ends
+   std::chrono::steady_clock::time_point m_zoneLightUntil {};
+   bool m_zoneLightForced = false;
+   float m_zoneLightUnforced = 0.f;
    bool m_bakedIntoBackground = false; // Bulb shares the BackglassOnImage ROM channel: it is drawn as part of the background, not as a separate bulb
 
 private:
@@ -504,6 +557,10 @@ class B2STable final
 {
 public:
    explicit B2STable(const tinyxml2::XMLNode& root) noexcept; // Create from the root 'DirectB2SData' node
+
+   // B2S Pro: the <DMD> children of the <Displays> element of a root 'DirectB2SData' node (the constructor's
+   // reading, also used for the .directb2s fallback of a .B2SPro file without <Displays>)
+   static vector<B2SDMDDisplay> ReadDMDDisplays(const tinyxml2::XMLNode& root);
 
 public:
    // Find the score display matching the given display id (searches both backglass and DMD displays)

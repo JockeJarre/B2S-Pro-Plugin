@@ -4,11 +4,11 @@ A Visual Pinball X plugin that shows B2S Pro backglasses (`.B2SPro`) made with t
 [B2S Pro Designer](https://github.com/KWildman69/B2S-Pro), plus legacy `.directb2s` backglasses.
 It is built on the B2S plugin that ships with VPX.
 
-Version 1.0.0, for VPinballX_BGFX 10.8.1 (64-bit Windows). Please report problems on the [Issues](https://github.com/KWildman69/B2S-Pro-Plugin/issues) page.
+Version 1.7.0, for VPinballX_BGFX 10.9.0 (64-bit Windows). It shows B2S Pro backglasses the way B2S Pro Server 3.0.18 does, including everything made with B2S Pro Designer 2.5.0. Please report problems on the [Issues](https://github.com/KWildman69/B2S-Pro-Plugin/issues) page.
 
 ## Install
 
-1. Download `B2S-Pro-Plugin-1.0.0.zip` from the [Releases](https://github.com/KWildman69/B2S-Pro-Plugin/releases) page.
+1. Download `B2S-Pro-Plugin-1.7.0.zip` from the [Releases](https://github.com/KWildman69/B2S-Pro-Plugin/releases) page.
    To check the download, compare its SHA-256 with the `.sha256` file.
 2. Close VPX.
 3. Unzip it and copy the `b2spro` folder into VPX's `plugins` folder, so you have
@@ -24,16 +24,39 @@ table's file name, then by the folder name. B2S Pro behaviour is used only for f
 B2S Pro layer system; legacy backglasses run on the original B2S plugin code.
 The plugin never writes into `.B2SPro` files.
 
+## DMD positions
+
+DMD positions are placed on the backglass edit page in VPX's in-game menu (B2S Pro, Modify Backglass).
+For a legacy `.directb2s`, they are saved into that file, as with the B2S plugin that ships with VPX.
+For a `.B2SPro`, they are saved in a separate file next to it, `<name>.B2SPro.displays.xml`.
+A `.B2SPro` takes its DMD positions from the first of these that exists:
+
+1. its `.B2SPro.displays.xml` file;
+2. positions stored in the `.B2SPro` itself;
+3. the `.directb2s` with the same name in the same folder (read only).
+
+To return to the positions from 2 or 3, delete the `.B2SPro.displays.xml` file.
+A DMD placed on the grill shows only when **Show Grill** is on.
+
 ## Settings
 
 Shown in VPX's plugin settings for B2S Pro:
 
 - **Show Grill**: show the grill area (off by default).
 - **Dual Mode**: Authentic or Fantasy mode for dual backglasses.
+- **Keep aspect ratio**: 0 to 100 %, off (0) by default. At 100 the backglass and score view keep their
+  authored shape in their window and the leftover area stays black; 0 stretches them over the whole window
+  as before, and values in between give part of the black area.
+- **Center vertically**: with Keep aspect ratio on, center the image in the black area instead of putting
+  it at the bottom (off by default).
 - **Upgraded segment rendering**: off by default, which draws LED and VFD score displays the way the
   B2S Server does. Turn it on to use VPX's upgraded segment renderer instead.
 - **Used LED type**: force the LED display type (Auto uses the type declared by the backglass).
 - **Global animation slowdown**: slowdown factor applied to all backglass animations.
+- **Strict file name match**: on by default, so only a backglass named exactly after the table (or its
+  folder) is loaded. Turn it off to also accept a backglass whose name matches the table up to its last
+  '(Company Year)' block, for example `Big Guns (Williams 1987) Mod.vpx` with
+  `Big Guns (Williams 1987) Alt.B2SPro`. When several files fit, one is picked at random at every table load.
 
 ## Build from source
 

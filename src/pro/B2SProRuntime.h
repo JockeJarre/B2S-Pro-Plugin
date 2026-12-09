@@ -11,6 +11,7 @@
 #include "pro/B2SProData.h"
 #include "pro/B2SProMotion.h"
 #include "pro/B2SProPhysics.h"
+#include "pro/B2SProPath.h"
 
 #include <functional>
 #include <memory>
@@ -52,6 +53,7 @@ private:
    std::unordered_map<string, size_t> m_pivotTargets; // Target name (lower case) -> state index
    std::unique_ptr<B2SProMotionSystem> m_motion;
    std::unique_ptr<B2SProPhysics> m_physics;
+   std::unique_ptr<B2SProPathSystem> m_path;
 
 public:
    B2SProMotionSystem& Motion() { return *m_motion; }

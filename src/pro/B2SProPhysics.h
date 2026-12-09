@@ -64,9 +64,14 @@ private:
       vector<float> obstacleBounces;
       vector<ProSwitchZone> switchZones;
       vector<bool> switchZoneInside;
+      vector<vector<B2SBulb*>> switchZoneLights; // Resolved lightIds per switch zone
       bool hasLauncher = false;
       ProLauncher launcher;
       bool launcherArmed = true, launcherHolding = false, launcherExitedCapture = false;
+      // Optional second launcher (shared/PhysicsBallState.vb secondLauncher / heldBySecond)
+      bool hasLauncher2 = false;
+      ProLauncher launcher2;
+      bool heldBySecond = false;
       float authoredW = 0.f, authoredH = 0.f;
       ProPoint authoredCenter;
       double pendingSeconds = 0.0;
@@ -83,6 +88,38 @@ private:
    std::unordered_map<B2SBulb*, size_t> m_ballByBulb;
    std::unordered_map<string, B2SBulb*> m_pivotsByName; // PivotPicturesByName (lower case)
    vector<B2SBulb*> m_physicsPivots;
+
+   // B2SData.PivotStrikeLink: a triggered pivot whose silhouette strikes a physics pivot
+   struct StrikeShape
+   {
+      vector<ProPoint> contour;
+      int maskW = 0, maskH = 0;
+      float hingeX = 0.f, hingeY = 0.f, originX = 0.f, originY = 0.f, maxHingeRadius = 0.f;
+      vector<float> radii, sampleLengths;
+      bool Usable() const { return contour.size() >= 8 && maskW > 1 && maskH > 1; }
+   };
+   struct StrikeLink
+   {
+      B2SBulb* driver = nullptr;
+      B2SBulb* target = nullptr;
+      float strength = 100.f;
+      StrikeShape driverShape, targetShape;
+      // No-contact kick (PivotKickState)
+      bool contact = true;
+      int direction = 1, upSign = 1;
+      float kickLastSpeed = 0.f;
+      bool kickFired = false;
+   };
+   vector<StrikeLink> m_strikes;
+   static StrikeShape MakeStrikeShape(const B2SBulb& pivot);
+   static void ResolveStrike(StrikeLink& link, double elapsed);
+
+public:
+   // PivotStrikeAngularDelta of shared/PhysicsBallState.vb
+   static float PivotStrikeAngularDelta(const StrikeShape& driver, const ProRect& driverBounds, float driverAngle, float driverAngularVelocity,
+      const StrikeShape& target, const ProRect& targetBounds, float targetAngle, float targetAngularVelocity, float strengthPercent);
+
+private:
 
    struct LauncherRoute
    {
@@ -104,13 +141,14 @@ private:
    B2SBulb* FindPivot(const string& lowerName) const;
    void StartClock();
    void Start(Ball& ball);
-   void Launch(Ball& ball);
+   void Launch(Ball& ball, int triggerType = 0, int triggerId = 0);
+   static const ProLauncher& HoldingLauncher(const Ball& ball);
    void ActivateAtCurrentPosition(Ball& ball);
    static void DeactivateForMotionPath(Ball& ball);
    void AdvanceServerStep(Ball& ball);
    void AdvancePhysics(Ball& ball, double elapsed);
    void StepPhysics(Ball& ball, float elapsed, B2SBulb* flipper, float angularVelocity);
-   void GetLauncherPose(const Ball& ball, ProPoint& origin, float& angle) const;
+   void GetLauncherPose(const Ball& ball, const ProLauncher& which, ProPoint& origin, float& angle) const;
    static ProRect PivotBounds(const B2SBulb& pivot);
    void CheckLauncherCapture(Ball& ball, ProPoint& center);
    void CheckSwitchZones(Ball& ball, ProPoint previous, ProPoint center);
