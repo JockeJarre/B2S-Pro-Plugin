@@ -38,6 +38,9 @@ struct ProSwitchZone
    float angle = 0.f;
    string soundName;
    float soundVolume = 1.f;
+   // PhysicsSwitchLights / PhysicsSwitchLightTimes: pictures (ID) shown for lightMs when the ball enters
+   vector<int> lightIds;
+   int lightMs = 1000;
 };
 
 struct ProLauncher
