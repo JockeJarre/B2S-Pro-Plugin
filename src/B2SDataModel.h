@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <unordered_map>
 
 #include "common.h"
@@ -359,6 +360,11 @@ public:
    uint64_t m_pulseLastStamp = 0;
    double m_switchHoldUntilMs = 0.0;
    bool m_switchLastClosed = false;
+   // B2S Pro switch zone light (B2SData.TurnOnSwitchZoneLights): shown until this time; the state the
+   // other sources give it is kept apart and takes over again when the time ends
+   std::chrono::steady_clock::time_point m_zoneLightUntil {};
+   bool m_zoneLightForced = false;
+   float m_zoneLightUnforced = 0.f;
    bool m_bakedIntoBackground = false; // Bulb shares the BackglassOnImage ROM channel: it is drawn as part of the background, not as a separate bulb
 
 private:

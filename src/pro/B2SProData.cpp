@@ -409,6 +409,27 @@ B2SProBulbData::B2SProBulbData(const tinyxml2::XMLElement& node)
                physicsSwitchZones[i].soundVolume = std::clamp(static_cast<float>(percent) / 100.f, 0.f, 2.f);
          }
       }
+      // formBackglass.ApplyPhysicsSwitchLights
+      if (const char* v = Attr(node, "PhysicsSwitchLights"))
+      {
+         const vector<std::string_view> encoded = Split(v, '|');
+         const char* t = Attr(node, "PhysicsSwitchLightTimes");
+         const vector<std::string_view> encodedTimes = Split(t != nullptr ? t : "", '|');
+         for (size_t i = 0; i < std::min(encoded.size(), physicsSwitchZones.size()); i++)
+         {
+            vector<int>& ids = physicsSwitchZones[i].lightIds;
+            ids.clear();
+            for (const std::string_view part : Split(encoded[i], ','))
+            {
+               int id;
+               if (ProParseInt(part, id) && id > 0 && std::find(ids.begin(), ids.end(), id) == ids.end())
+                  ids.push_back(id);
+            }
+            int time;
+            if (i < encodedTimes.size() && ProParseInt(encodedTimes[i], time))
+               physicsSwitchZones[i].lightMs = std::clamp(time, 50, 600000);
+         }
+      }
    }
    if (IsOne(node, "PhysicsLauncherEnabled"))
    {
