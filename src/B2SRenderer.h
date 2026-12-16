@@ -38,6 +38,8 @@ public:
 
 private:
    std::function<void()> ResolveRomPropUpdater(const std::vector<StateSrcId>& items, float* value, const B2SRomIDType romIdType, const int romId, const bool romInverted = false, const int romValue = 0) const;
+   // B2S Pro ROM reels: reads the position of ROM mech 'mechNo' (PinMAME's core mechs are INT32 states)
+   std::function<void()> ResolveRomMechReelUpdater(const std::vector<StateSrcId>& items, int* position, const int mechNo) const;
    bool RenderBackglass(VPXRenderContext2D* context, class B2SServer* server);
    bool RenderScoreView(VPXRenderContext2D* context, class B2SServer* server);
    void RenderDisplays(VPXRenderContext2D* ctx, B2SServer* server, int target, VPXTexture backImage);

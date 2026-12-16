@@ -211,6 +211,13 @@ public:
    const int m_reel3DGlassStyle; // 0 the original reflection lines, 1 soft wide, 2 soft streaks (ReelGlass)
    const int m_reel3DDividerWidth; // B2S Pro reel dividers: line width in design pixels, 0 = off (Reel3DDividers)
    const B2SReelGlass m_reelGlass; // B2S Pro reel glass sliders (ReelGlass* attributes)
+   // B2S Pro ROM reels (ReelRomMech): each digit, left to right, follows one ROM mech (stepper reel)
+   // from ReelRomMechFirst on; the shown number is the mech position / ReelRomMechSteps, nearest, modulo 10
+   const bool m_romMechReel;
+   const int m_romMechFirst;
+   const int m_romMechSteps;
+   vector<int> m_romMechPositions; // Polled ROM mech positions, one per digit; -1 until observed (render thread)
+   vector<std::function<void()>> m_romMechUpdaters;
    float m_rotationAngle = 0.f;
    float m_perspectiveDepth = 0.f;
    float m_perspectiveLeftScale = 1.f;
