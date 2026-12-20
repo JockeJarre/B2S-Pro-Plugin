@@ -313,6 +313,19 @@ void B2SRenderer::OnStateSrcChanged(const std::vector<StateSrcId>& items)
       for (auto& score : scores->m_scores)
          score.m_reelIlluUpdater = score.m_reelIlluB2SID > 0 ? ResolveRomPropUpdater(items, &score.m_reelIllu, B2SRomIDType::Lamp, score.m_reelIlluB2SID) : []() { };
 
+   // B2S Pro ROM reels: one mech per digit (B2S Pro files only)
+   for (auto* scores : { &m_b2s->m_backglassScores, &m_b2s->m_dmdScores })
+      for (auto& score : scores->m_scores)
+      {
+         score.m_romMechUpdaters.clear();
+         if (!m_b2s->m_unifiedLayerDeck || !score.m_romMechReel || score.m_digits <= 0)
+            continue;
+         if (score.m_romMechPositions.size() != static_cast<size_t>(score.m_digits))
+            score.m_romMechPositions.assign(static_cast<size_t>(score.m_digits), -1);
+         for (int i = 0; i < score.m_digits; i++)
+            score.m_romMechUpdaters.push_back(ResolveRomMechReelUpdater(items, &score.m_romMechPositions[static_cast<size_t>(i)], score.m_romMechFirst + i));
+      }
+
    // B2S Pro: rotation and pivot triggers read the raw state (inversion is applied by the runtime)
    if (m_proRuntime)
       m_proRuntime->BindTriggers([this, &items](B2SRomIDType romIdType, int romId, float* target) { return ResolveRomPropUpdater(items, target, romIdType, romId); });
@@ -377,6 +390,40 @@ std::function<void()> B2SRenderer::ResolveRomPropUpdater(const std::vector<State
                   *value = 1.f - *value;
             };
          }
+      }
+   }
+   return []() { /* No ROM source */ };
+}
+
+std::function<void()> B2SRenderer::ResolveRomMechReelUpdater(const std::vector<StateSrcId>& items, int* position, const int mechNo) const
+{
+   // PinMAME publishes its core mechs (the driver's own, e.g. Stern SPIKE 1 reel steppers) as INT32 states of
+   // the mech group, mapping id = mech number (0 based), value = the raw position. Other formats are read too.
+   for (const StateSrcId& src : items)
+   {
+      if (src.id.resId != PMPI_GROUP_MECH)
+         continue;
+      for (unsigned int i = 0; i < src.nStates; i++)
+      {
+         const auto& def = src.stateDefs[i];
+         if (def.mappingId != mechNo || def.GetState == nullptr || def.dataFormat == CTLPI_STATE_FORMAT_STRING)
+            continue;
+         return [this, position, def]()
+         {
+            uint8_t raw[16] = {};
+            m_stateSources.With([&def, &raw](const std::vector<StateSrcId>&) { def.GetState(def.callContext, raw); });
+            switch (def.dataFormat)
+            {
+            case CTLPI_STATE_FORMAT_FLOAT: { float f; memcpy(&f, raw, sizeof(f)); *position = static_cast<int>(std::lround(f)); break; }
+            case CTLPI_STATE_FORMAT_DOUBLE: { double d; memcpy(&d, raw, sizeof(d)); *position = static_cast<int>(std::lround(d)); break; }
+            case CTLPI_STATE_FORMAT_UINT8: *position = raw[0]; break;
+            case CTLPI_STATE_FORMAT_INT8: *position = static_cast<int8_t>(raw[0]); break;
+            case CTLPI_STATE_FORMAT_UINT16: { uint16_t v; memcpy(&v, raw, sizeof(v)); *position = v; break; }
+            case CTLPI_STATE_FORMAT_INT16: { int16_t v; memcpy(&v, raw, sizeof(v)); *position = v; break; }
+            case CTLPI_STATE_FORMAT_UINT32: { uint32_t v; memcpy(&v, raw, sizeof(v)); *position = static_cast<int>(v); break; }
+            default: { int32_t v; memcpy(&v, raw, sizeof(v)); *position = v; break; }
+            }
+         };
       }
    }
    return []() { /* No ROM source */ };
@@ -1016,6 +1063,11 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
             r = m_b2s->m_reels.GetImage(reel.m_reelType, d);
          return r;
       };
+      // B2S Pro ROM reels: poll the stepper positions (one mech per digit)
+      const bool romMechReel = m_b2s->m_unifiedLayerDeck && reel.m_romMechReel && reel.m_romMechPositions.size() == static_cast<size_t>(reel.m_digits);
+      if (romMechReel)
+         for (const auto& updater : reel.m_romMechUpdaters)
+            updater();
       vector<char> hold(static_cast<size_t>(std::max(0, reel.m_digits)), 0);
       bool lowerWrapPending = false;
       for (int i = reel.m_digits - 1; i >= 0; i--)
@@ -1040,6 +1092,12 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
             if (i == reel.m_digits - 1)
                playerScoreOffset[reel.m_b2sPlayerNo] += static_cast<size_t>(reel.m_digits);
          }
+         else if (romMechReel)
+         {
+            // B2S Pro ROM reel: the nearest number to the stepper's position, as the real reel shows it
+            const int position = reel.m_romMechPositions[static_cast<size_t>(i)];
+            digit = position < 0 ? 0 : ((position + reel.m_romMechSteps / 2) / reel.m_romMechSteps) % 10;
+         }
          else
             digit = server->GetScoreDigit(index);
 
@@ -1063,7 +1121,7 @@ void B2SRenderer::RenderScores(VPXRenderContext2D* ctx, B2SServer* server, const
                // Player displays are updated from decoded pinmame frames so they always roll;
                // script driven displays roll when B2SSetScore/B2SSetReel raised the roll flag.
                // LED image displays never roll (B2SReelBox::isLED).
-               st.SetTarget(digit, reel.m_scoreType == B2SScoreRenderer::Reel && (reel.m_b2sPlayerNo != 0 || server->ConsumeScoreDigitRoll(index)));
+               st.SetTarget(digit, reel.m_scoreType == B2SScoreRenderer::Reel && (reel.m_b2sPlayerNo != 0 || romMechReel || server->ConsumeScoreDigitRoll(index)));
                // B2S Pro Realistic reel style: the drum turns smoothly instead of showing intermediate images
                const bool smoothRoll = m_b2s->m_unifiedLayerDeck && reel.m_reel3DEnabled && (reel.m_reel3DStyle == 1 || reel.m_reel3DStyle == 2) && reel.m_scoreType == B2SScoreRenderer::Reel;
                if (!hold[static_cast<size_t>(i)]
