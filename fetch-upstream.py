@@ -15,6 +15,19 @@ import argparse, hashlib, os, sys, urllib.request
 VPX_COMMIT = '85914a8504689e65769148a2eb012d6022c74074'   # VPinballX_BGFX 10.8.1 revision 6533
 PINMAME_COMMIT = '9dfcbd0f2539d96f8739f1c78250716135fa4b74'  # PINMAME_SHA in platforms/config.sh at the VPX commit
 
+# The transparency branch builds against the plugin API headers of the prepared vpinball fork, the host side of
+# the same layering feature: VPXPlugin.h carries the host features announcement (VPXPI_MSG_HOST_FEATURES) and
+# the layering struct fields (isLayered, isLayeredOverlay), MsgPlugin.h drops the const of isUserEditable so a
+# plugin may hide a setting the running host can not honor. Pinned by commit, fetched from the fork; every
+# other file comes from the official repositories
+B2SPRO_VPINBALL_REPO = 'JockeJarre/vpinball-b2s-test'
+B2SPRO_VPINBALL_COMMIT = '28a9673428daa65eebdd7ea99d82b1c62fb7c341'
+# (path -> (commit, repo)) overrides of the official repository for individual build files
+FILE_REPO_OVERRIDE = {
+   'plugins/plugins/VPXPlugin.h': (B2SPRO_VPINBALL_COMMIT, B2SPRO_VPINBALL_REPO),
+   'plugins/plugins/MsgPlugin.h': (B2SPRO_VPINBALL_COMMIT, B2SPRO_VPINBALL_REPO),
+}
+
 # The files the build needs, under upstream/ (the source lists of make/CMakeLists_plugin_B2S.txt,
 # minus the plugin's own sources which live in src/, plus the headers they include)
 BUILD_FILES = [
@@ -29,7 +42,7 @@ BUILD_FILES = [
    ('plugins/plugins/LoggingPlugin.h',
     '46e98350f86e34936cc250824421de366e5dce5ecd1636ba904faddae537f4b0'),
    ('plugins/plugins/MsgPlugin.h',
-    'cdf932ac0b65c321be28eca24407a04c3009ae494806c6e30853fc347df61de3'),
+    '72ca13ea58ea33289d52865048cb9fc590b10dcc3a04c129c9d2920ba02478c2'),  # prepared vpinball fork (FILE_REPO_OVERRIDE)
    ('plugins/plugins/PagedUIPlugin.h',
     '79874a4c571e8db68490e25a7e3a9b49b9d3917c31f56fec4b3db2210804550d'),
    ('plugins/plugins/PluginStrings.h',
@@ -41,7 +54,7 @@ BUILD_FILES = [
    ('plugins/plugins/ScriptablePlugin.h',
     'b947292e29f0f947177b45f09aecfb5db9e5fec5ae8c484c9535cdb90dab8a91'),
    ('plugins/plugins/VPXPlugin.h',
-    '7f821c5f309c554e42db69c3afb295deed77a1dcc4579627dc38df20ca6cad19'),
+    'c8bf08bb963f920661b1de8ff06340a9606aa98c32b5b0179819d3e9a55cace6'),  # prepared vpinball fork (FILE_REPO_OVERRIDE)
    ('third-party/include/simple-uri-parser/uri_parser.h',
     'dc468e9cd882b6928635444e189e49d3b7add7b33b4ff8c3a66a19f5db0717d6'),
    # the companion of unordered_dense.h (the <stl> module replacement it includes)
@@ -156,7 +169,8 @@ def write_commit_file():
            'VPinballX_BGFX 10.8.1 revision 6533 (VPinballX_BGFX64.exe 10.8.1.6533.85914a850)\n'
            'Files under upstream/ are unchanged copies, fetched by fetch-upstream.py (not hosted here).\n'
            'PinMAME headers: vpinball/pinmame %s, as platforms/windows-x64/external.sh extracts them.\n'
-           % (VPX_COMMIT, PINMAME_COMMIT))
+           'VPXPlugin.h and MsgPlugin.h: %s %s, the prepared vpinball fork the transparency branch builds against.\n'
+           % (VPX_COMMIT, PINMAME_COMMIT, B2SPRO_VPINBALL_REPO, B2SPRO_VPINBALL_COMMIT))
 
 def main():
     ap = argparse.ArgumentParser()
@@ -164,7 +178,7 @@ def main():
     ap.add_argument('--check', action='store_true', help='only verify the local copies against the manifest')
     args = ap.parse_args()
 
-    items = [(url_of(p, VPX_COMMIT, 'vpinball/vpinball'), p, p, sha) for p, sha in BUILD_FILES]
+    items = [(url_of(p, *FILE_REPO_OVERRIDE.get(p, (VPX_COMMIT, 'vpinball/vpinball'))), p, p, sha) for p, sha in BUILD_FILES]
     items += [(url_of(rel, PINMAME_COMMIT, 'vpinball/pinmame'), rel, dest, sha) for rel, dest, sha in PINMAME_FILES]
     if args.all:
         items += [(url_of(p, VPX_COMMIT, 'vpinball/vpinball'), p, p, sha) for p, sha in REFERENCE_FILES]
