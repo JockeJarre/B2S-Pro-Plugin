@@ -11,6 +11,9 @@
 
 namespace B2S {
 
+// B2SRenderer.cpp: the drawn pose of an attached (joint) pivot (B2SPictureBox.AttachedHingeShift)
+void ProAttachedPivotPose(const B2SBulb& bulb, float& angle, float& shiftX, float& shiftY);
+
 static constexpr double kPi = 3.14159265358979323846;
 static constexpr float kPhysicsSubstepSeconds = 0.001f;
 static constexpr float kShallowSurfaceSlopeLimit = 0.35f;
@@ -403,14 +406,18 @@ template <typename Shape> static bool StrikeInside(const Shape& shape, const Str
 }
 
 float B2SProPhysics::PivotStrikeAngularDelta(const StrikeShape& driver, const ProRect& driverBounds, float driverAngle, float driverAngularVelocity,
-   const StrikeShape& target, const ProRect& targetBounds, float targetAngle, float targetAngularVelocity, float strengthPercent)
+   const StrikeShape& target, const ProRect& targetBounds, float targetAngle, float targetAngularVelocity, float strengthPercent,
+   float driverHingeVelocityX, float driverHingeVelocityY)
 {
+   // driverHingeVelocityX/Y: how fast the driver's hinge itself moves; zero for an ordinary pivot,
+   // an attached (joint) driver is carried by the piece it rides on
    if (!driver.Usable() || !target.Usable())
       return 0.f;
    if (driverBounds.w <= 0.f || driverBounds.h <= 0.f || targetBounds.w <= 0.f || targetBounds.h <= 0.f)
       return 0.f;
    // With neither pivot moving there is no closing speed and so no push
-   if (std::abs(driverAngularVelocity) < 0.001f && std::abs(targetAngularVelocity) < 0.001f)
+   if (std::abs(driverAngularVelocity) < 0.001f && std::abs(targetAngularVelocity) < 0.001f
+      && std::abs(driverHingeVelocityX) < 0.001f && std::abs(driverHingeVelocityY) < 0.001f)
       return 0.f;
    const StrikePose driverPose = StrikePoseOf(driver, driverBounds, driverAngle);
    const StrikePose targetPose = StrikePoseOf(target, targetBounds, targetAngle);
@@ -465,8 +472,8 @@ float B2SProPhysics::PivotStrikeAngularDelta(const StrikeShape& driver, const Pr
    const float targetOmega = targetAngularVelocity * static_cast<float>(kPi / 180.0);
    const float driverArmX = cx - driverPose.hingeX, driverArmY = cy - driverPose.hingeY;
    const float targetArmX = cx - targetPose.hingeX, targetArmY = cy - targetPose.hingeY;
-   const float relativeX = (-targetOmega * targetArmY) - (-driverOmega * driverArmY);
-   const float relativeY = (targetOmega * targetArmX) - (driverOmega * driverArmX);
+   const float relativeX = (-targetOmega * targetArmY) - (-driverOmega * driverArmY + driverHingeVelocityX);
+   const float relativeY = (targetOmega * targetArmX) - (driverOmega * driverArmX + driverHingeVelocityY);
    const float closing = relativeX * nx + relativeY * ny;
    if (closing <= 0.f)
       return 0.f;
@@ -519,6 +526,40 @@ void B2SProPhysics::ResolveStrike(StrikeLink& link, double elapsed)
       return;
    }
    const ProBulbRuntime& targetRt = link.target->m_pro->rt;
+   if (driverRt.attachParent != nullptr)
+   {
+      // Attached (joint) driver: strike where it is drawn (carried by the piece it rides on), with the
+      // speed of its own turn and of its moving joint (B2SData.PivotStrikeLink.Resolve)
+      float attachAngle, shiftX, shiftY;
+      ProAttachedPivotPose(*link.driver, attachAngle, shiftX, shiftY);
+      ProRect drawn = CurrentRect(*link.driver);
+      drawn.x += shiftX;
+      drawn.y += shiftY;
+      const float drawnAngle = link.driver->m_drawRotation + attachAngle;
+      const float hingeX = drawn.x + drawn.w * link.driver->m_pro->pivotX, hingeY = drawn.y + drawn.h * link.driver->m_pro->pivotY;
+      if (!link.hasDrawnPose)
+      {
+         link.hasDrawnPose = true;
+         link.lastDrawnAngle = drawnAngle;
+         link.lastHingeX = hingeX;
+         link.lastHingeY = hingeY;
+         return;
+      }
+      float turn = std::fmod(drawnAngle - link.lastDrawnAngle, 360.f);
+      if (turn > 180.f)
+         turn -= 360.f;
+      if (turn < -180.f)
+         turn += 360.f;
+      const float hingeVelocityX = static_cast<float>((hingeX - link.lastHingeX) / elapsed), hingeVelocityY = static_cast<float>((hingeY - link.lastHingeY) / elapsed);
+      link.lastDrawnAngle = drawnAngle;
+      link.lastHingeX = hingeX;
+      link.lastHingeY = hingeY;
+      const float attachedDelta = PivotStrikeAngularDelta(link.driverShape, drawn, drawnAngle, static_cast<float>(turn / elapsed), link.targetShape,
+         CurrentRect(*link.target), targetRt.angle, targetRt.physicsAngularVelocity, link.strength, hingeVelocityX, hingeVelocityY);
+      if (attachedDelta != 0.f)
+         ApplyPivotPhysicsAngularImpulse(*link.target, attachedDelta);
+      return;
+   }
    const float delta = PivotStrikeAngularDelta(link.driverShape, CurrentRect(*link.driver), driverRt.angle, static_cast<float>(driverDelta / elapsed),
       link.targetShape, CurrentRect(*link.target), targetRt.angle, targetRt.physicsAngularVelocity, link.strength);
    if (delta != 0.f)
@@ -1720,6 +1761,31 @@ void B2SProPhysics::ResolveFlipperCollision(Ball& ball, ProPoint& center, float 
 // ------------------------------------------------------------------------------------------------
 // B2SPictureBox physics pivot members
 
+// PivotPunchMath.ReturnBounceOffset / ReturnBounceTime: forward swing past rest (timeMs), then the
+// Path Animation landing bounce toward the knock (3 x timeMs, first hop = back degrees).
+static double ReturnBounceTime(float back, float forward, int timeMs)
+{
+   const double t = std::clamp(timeMs, 20, 2000);
+   return (forward > 0.f ? t : 0.0) + (back > 0.f ? 3.0 * t : 0.0);
+}
+static float ReturnBounceOffset(double ms, float knockAngle, float restAngle, float back, float forward, int timeMs)
+{
+   constexpr double pi = 3.14159265358979323846;
+   if (ms < 0.0)
+      return 0.f;
+   const double t = std::clamp(timeMs, 20, 2000);
+   const double direction = knockAngle >= restAngle ? 1.0 : -1.0;
+   if (forward > 0.f)
+   {
+      if (ms < t)
+         return static_cast<float>(-direction * forward * std::sin(pi * ms / t));
+      ms -= t;
+   }
+   if (back <= 0.f || ms >= 3.0 * t)
+      return 0.f;
+   const double u = ms * 80.0 / t;
+   return static_cast<float>(direction * back / 0.5606 * std::exp(-u / 60.0) * std::abs(std::sin(pi * u / 80.0)));
+}
 void B2SProPhysics::AdvancePhysicsPivot(B2SBulb& pivot, double elapsed)
 {
    const B2SProBulbData& pp = *pivot.m_pro;
@@ -1762,9 +1828,19 @@ void B2SProPhysics::AdvancePhysicsPivot(B2SBulb& pivot, double elapsed)
             {
                const double duration = std::clamp(pp.pivotPhysicsKnockdownDuration, 10, 5000);
                const float progress = static_cast<float>(std::min(1.0, rt.responseElapsedMs / duration));
-               const float eased = progress * progress * (3.f - 2.f * progress);
+               const float eased = pp.pivotPhysicsBounceForward > 0.f ? progress * progress : progress * progress * (3.f - 2.f * progress);
                rt.angle = rt.responseStartAngle + (rt.responseRestAngle - rt.responseStartAngle) * eased;
                if (progress >= 1.f)
+               {
+                  rt.angle = rt.responseRestAngle;
+                  rt.responseElapsedMs = 0.0;
+                  rt.responseState = (pp.pivotPhysicsBounce > 0.f || pp.pivotPhysicsBounceForward > 0.f) ? 5 : 0;
+               }
+            }
+            else if (rt.responseState == 5)
+            {
+               rt.angle = rt.responseRestAngle + ReturnBounceOffset(rt.responseElapsedMs, pp.pivotPhysicsKnockdownAngle, rt.responseRestAngle, pp.pivotPhysicsBounce, pp.pivotPhysicsBounceForward, pp.pivotPhysicsBounceTime);
+               if (rt.responseElapsedMs >= ReturnBounceTime(pp.pivotPhysicsBounce, pp.pivotPhysicsBounceForward, pp.pivotPhysicsBounceTime))
                {
                   rt.angle = rt.responseRestAngle;
                   rt.responseElapsedMs = 0.0;

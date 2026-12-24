@@ -563,6 +563,141 @@ static void ApplySwitchZoneLight(B2SBulb& bulb)
    bulb.m_brightness = 1.f;
 }
 
+// Leads, shared\PivotPunch.vb PivotPunchMath.SolveChain: a chain of attached pivots whose end piece's
+// leading point goes from its home pose straight toward the target by progress 0..1 (FABRIK, started
+// from the home pose every time). link i = piece i as drawn, from its hinge to the next hinge (the last
+// one to the leading point); restAngles = each piece's own Rest/down angle. Angles in degrees.
+static double NearestTurn(double angle, double near)
+{
+   while (angle - near > 180.0) angle -= 360.0;
+   while (angle - near < -180.0) angle += 360.0;
+   return angle;
+}
+
+static void PlaceAlong(std::vector<double>& px, std::vector<double>& py, size_t moving, size_t anchor, double length)
+{
+   double dx = px[moving] - px[anchor], dy = py[moving] - py[anchor];
+   double distance = std::sqrt(dx * dx + dy * dy);
+   if (distance < 0.000001)
+   {
+      dx = 1.0;
+      dy = 0.0;
+      distance = 1.0;
+   }
+   px[moving] = px[anchor] + dx / distance * length;
+   py[moving] = py[anchor] + dy / distance * length;
+}
+
+static bool SolveChain(const std::vector<double>& linkX, const std::vector<double>& linkY, const std::vector<double>& restAngles,
+   double targetX, double targetY, double progress, std::vector<double>& ownAngles)
+{
+   constexpr double pi = 3.14159265358979323846;
+   const size_t n = linkX.size();
+   if (n < 1 || linkY.size() != n || restAngles.size() != n)
+      return false;
+   ownAngles.assign(n, 0.0);
+   std::vector<double> lengths(n), drawnDirection(n), restAbsolute(n);
+   double total = 0.0;
+   for (size_t i = 0; i < n; ++i)
+   {
+      lengths[i] = std::sqrt(linkX[i] * linkX[i] + linkY[i] * linkY[i]);
+      if (lengths[i] < 0.5)
+         return false;
+      drawnDirection[i] = std::atan2(linkY[i], linkX[i]);
+      restAbsolute[i] = (i == 0 ? 0.0 : restAbsolute[i - 1]) + restAngles[i] * pi / 180.0;
+      total += lengths[i];
+   }
+   std::vector<double> px(n + 1, 0.0), py(n + 1, 0.0);
+   for (size_t i = 0; i < n; ++i)
+   {
+      const double a = drawnDirection[i] + restAbsolute[i];
+      px[i + 1] = px[i] + lengths[i] * std::cos(a);
+      py[i + 1] = py[i] + lengths[i] * std::sin(a);
+   }
+   if (progress <= 0.0)
+   {
+      ownAngles = restAngles;
+      return true;
+   }
+   const double homeX = px[n], homeY = py[n];
+   // Walked from the home pose toward the goal in small steps, each starting from the last pose,
+   // so the chain moves smoothly and the same progress always gives the same pose.
+   const int steps = std::max(1, static_cast<int>(std::ceil(progress * 64.0)));
+   for (int stepIndex = 1; stepIndex <= steps; ++stepIndex)
+   {
+      const double stepProgress = progress * stepIndex / steps;
+      const double goalX = homeX + (targetX - homeX) * stepProgress, goalY = homeY + (targetY - homeY) * stepProgress;
+      const double goalDistance = std::sqrt(goalX * goalX + goalY * goalY);
+      if (goalDistance >= total)
+      {
+         // Out of reach: the whole chain points straight at the goal
+         const double towardX = goalX / std::max(0.0001, goalDistance), towardY = goalY / std::max(0.0001, goalDistance);
+         for (size_t i = 0; i < n; ++i)
+         {
+            px[i + 1] = px[i] + lengths[i] * towardX;
+            py[i + 1] = py[i] + lengths[i] * towardY;
+         }
+         continue;
+      }
+      // FABRIK from the previous step's pose
+      for (int iteration = 1; iteration <= 64; ++iteration)
+      {
+         px[n] = goalX;
+         py[n] = goalY;
+         for (size_t i = n; i-- > 0;)
+            PlaceAlong(px, py, i, i + 1, lengths[i]);
+         px[0] = 0.0;
+         py[0] = 0.0;
+         for (size_t i = 0; i < n; ++i)
+            PlaceAlong(px, py, i + 1, i, lengths[i]);
+         const double missX = px[n] - goalX, missY = py[n] - goalY;
+         if (missX * missX + missY * missY < 0.000001)
+            break;
+      }
+   }
+   double previous = 0.0;
+   for (size_t i = 0; i < n; ++i)
+   {
+      double absolute = std::atan2(py[i + 1] - py[i], px[i + 1] - px[i]) - drawnDirection[i];
+      absolute = NearestTurn(absolute * 180.0 / pi, restAbsolute[i] * 180.0 / pi);
+      ownAngles[i] = absolute - previous;
+      previous = absolute;
+   }
+   return true;
+}
+
+// B2SPictureBox.LeadChainAngles: each chain piece's own angle for the first pivot's swing (authored coordinates)
+static bool LeadChainAngles(const B2SBulb& leader, std::vector<double>& ownAngles)
+{
+   if (leader.m_pro == nullptr || !leader.m_pro->pivotPunch)
+      return false;
+   const std::vector<const B2SBulb*>& chain = leader.m_pro->rt.leadChain;
+   const size_t n = chain.size();
+   if (n < 2)
+      return false;
+   const B2SBulb& root = *chain[0];
+   const B2SProBulbData& lead = *leader.m_pro;
+   std::vector<double> hingeX(n + 1), hingeY(n + 1), linkX(n), linkY(n), rest(n);
+   for (size_t i = 0; i < n; ++i)
+   {
+      hingeX[i] = chain[i]->m_locationX + chain[i]->m_width * static_cast<double>(chain[i]->m_pro->pivotX);
+      hingeY[i] = chain[i]->m_locationY + chain[i]->m_height * static_cast<double>(chain[i]->m_pro->pivotY);
+   }
+   hingeX[n] = leader.m_locationX + leader.m_width * static_cast<double>(lead.pivotTipX);
+   hingeY[n] = leader.m_locationY + leader.m_height * static_cast<double>(lead.pivotTipY);
+   for (size_t i = 0; i < n; ++i)
+   {
+      linkX[i] = hingeX[i + 1] - hingeX[i];
+      linkY[i] = hingeY[i + 1] - hingeY[i];
+      rest[i] = chain[i]->m_pro->pivotDownAngle;
+   }
+   const double targetX = leader.m_locationX + leader.m_width * static_cast<double>(lead.pivotPunchX) - hingeX[0];
+   const double targetY = leader.m_locationY + leader.m_height * static_cast<double>(lead.pivotPunchY) - hingeY[0];
+   const B2SProBulbData& first = *root.m_pro;
+   const double span = static_cast<double>(first.pivotUpAngle) - first.pivotDownAngle;
+   const double progress = std::abs(span) < 0.001 ? 0.0 : (static_cast<double>(first.rt.angle) - first.pivotDownAngle) / span;
+   return SolveChain(linkX, linkY, rest, targetX, targetY, std::max(0.0, std::min(1.0, progress)), ownAngles);
+}
 void B2SRenderer::UpdateBulb(const B2SServer* server, B2SBulb& bulbRef, float elapsed)
 {
    // The state update continues from the picture's own state, not from a switch zone light
@@ -580,6 +715,14 @@ void B2SRenderer::UpdateBulb(const B2SServer* server, B2SBulb& bulbRef, float el
       // B2S Pro Path Animation: turned to follow its path (PathAnimAngle)
       if (bulbRef.m_pro->rt.pathTurned)
          bulbRef.m_drawRotation += bulbRef.m_pro->rt.pathAngle;
+      // Leads: every piece of a leading chain takes its angle from the straight lead path
+      if (bulbRef.m_pro->rt.leadEnd != nullptr)
+      {
+         std::vector<double> angles;
+         const int index = bulbRef.m_pro->rt.leadIndex;
+         if (LeadChainAngles(*bulbRef.m_pro->rt.leadEnd, angles) && index >= 0 && static_cast<size_t>(index) < angles.size())
+            bulbRef.m_drawRotation += static_cast<float>(angles[static_cast<size_t>(index)]) - bulbRef.m_pro->rt.angle;
+      }
       ApplySwitchZoneLight(bulbRef);
       return;
    }
@@ -816,6 +959,31 @@ bool B2SRenderer::DrawProTurnedPath(VPXRenderContext2D* ctx, const B2SBulb& bulb
    return true;
 }
 
+// Attached to (joint), B2SPictureBox.AttachedHingeShift: the parent's swing moves this pivot's joint
+// point (authored coordinates, like the turn itself) and adds the parent's angle to its own.
+static void AttachedPivotPose(const B2SBulb& bulb, float& angle, float& shiftX, float& shiftY, int depth = 0)
+{
+   angle = 0.f;
+   shiftX = 0.f;
+   shiftY = 0.f;
+   const B2SBulb* const parent = bulb.m_pro ? bulb.m_pro->rt.attachParent : nullptr;
+   if (parent == nullptr || parent->m_pro == nullptr || depth > 32)
+      return;
+   float parentAttachAngle, parentShiftX, parentShiftY;
+   AttachedPivotPose(*parent, parentAttachAngle, parentShiftX, parentShiftY, depth + 1);
+   const double parentAngle = static_cast<double>(parent->m_drawRotation) + parentAttachAngle;
+   const double parentHingeX = parent->m_locationX + parent->m_width * static_cast<double>(parent->m_pro->pivotX);
+   const double parentHingeY = parent->m_locationY + parent->m_height * static_cast<double>(parent->m_pro->pivotY);
+   const double hingeX = bulb.m_locationX + bulb.m_width * static_cast<double>(bulb.m_pro->pivotX);
+   const double hingeY = bulb.m_locationY + bulb.m_height * static_cast<double>(bulb.m_pro->pivotY);
+   const double dx = hingeX - parentHingeX, dy = hingeY - parentHingeY;
+   const double radians = parentAngle * 3.14159265358979323846 / 180.0;
+   const double c = std::cos(radians), s = std::sin(radians);
+   shiftX = static_cast<float>(parentHingeX + parentShiftX + dx * c - dy * s - hingeX);
+   shiftY = static_cast<float>(parentHingeY + parentShiftY + dx * s + dy * c - hingeY);
+   angle = static_cast<float>(parentAngle);
+}
+
 void B2SRenderer::DrawProImage(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPXTexture texture)
 {
    if (texture == nullptr)
@@ -839,8 +1007,17 @@ void B2SRenderer::DrawProImage(VPXRenderContext2D* ctx, const B2SBulb& bulb, VPX
       w = m.w;
       h = m.h;
    }
+   float rotation = bulb.m_drawRotation;
+   if (bulb.m_pro && bulb.m_pro->rt.attachParent)
+   {
+      float attachAngle, shiftX, shiftY;
+      AttachedPivotPose(bulb, attachAngle, shiftX, shiftY);
+      x += shiftX;
+      y += shiftY;
+      rotation += attachAngle;
+   }
    ctx->DrawImage(ctx, texture, 1.f, 1.f, 1.f, bulb.m_brightness, 0.f, 0.f, static_cast<float>(tex->width), static_cast<float>(tex->height), static_cast<float>(tex->width) * pivotU,
-      static_cast<float>(tex->height) * pivotV, bulb.m_drawRotation, ContentX(x), ContentY(y), w, h);
+      static_cast<float>(tex->height) * pivotV, rotation, ContentX(x), ContentY(y), w, h);
 }
 
 void B2SRenderer::DrawBulbImage(VPXRenderContext2D* ctx, const B2SBulb& bulbRef)
@@ -1961,4 +2138,14 @@ void B2SRenderer::RenderDisplays(VPXRenderContext2D* ctx, B2SServer* server, int
       m_dmdOverlays[i]->Render(ctx, displays[i], backImage);
    }
 }
+}
+
+namespace B2S {
+
+// The drawn pose of an attached (joint) pivot, for the strike in B2SProPhysics.cpp
+void ProAttachedPivotPose(const B2SBulb& bulb, float& angle, float& shiftX, float& shiftY)
+{
+   AttachedPivotPose(bulb, angle, shiftX, shiftY);
+}
+
 }

@@ -4,11 +4,11 @@ A Visual Pinball X plugin that shows B2S Pro backglasses (`.B2SPro`) made with t
 [B2S Pro Designer](https://github.com/KWildman69/B2S-Pro), plus legacy `.directb2s` backglasses.
 It is built on the B2S plugin that ships with VPX.
 
-Version 1.8.0, for VPinballX_BGFX 10.9.0 (64-bit Windows). It shows B2S Pro backglasses the way B2S Pro Server 3.0.18 does, including everything made with B2S Pro Designer 2.6.0. Please report problems on the [Issues](https://github.com/KWildman69/B2S-Pro-Plugin/issues) page.
+Version 1.9.0, for VPinballX_BGFX 10.9.0 (64-bit Windows). It shows B2S Pro backglasses the way B2S Pro Server 3.0.19 does, including everything made with B2S Pro Designer 2.7.0. Please report problems on the [Issues](https://github.com/KWildman69/B2S-Pro-Plugin/issues) page.
 
 ## Install
 
-1. Download `B2S-Pro-Plugin-1.8.0.zip` from the [Releases](https://github.com/KWildman69/B2S-Pro-Plugin/releases) page.
+1. Download `B2S-Pro-Plugin-1.9.0.zip` from the [Releases](https://github.com/KWildman69/B2S-Pro-Plugin/releases) page.
    To check the download, compare its SHA-256 with the `.sha256` file.
 2. Close VPX.
 3. Unzip it and copy the `b2spro` folder into VPX's `plugins` folder, so you have
@@ -27,7 +27,7 @@ The plugin never writes into `.B2SPro` files.
 ## Score reels turned by the ROM
 
 Some ROMs drive real stepper score reels instead of sending score digits (for example Stern Spike 1
-games such as Primus). In B2S Pro Designer 2.6.0, Reel Lighting & 3D, tick **Turned by the ROM's reel
+games such as Primus). In B2S Pro Designer 2.7.0, Reel Lighting & 3D, tick **Turned by the ROM's reel
 motors** and set **First mech** and **Steps per number**: the plugin then turns that reel from the reel
 positions PinMAME reports, as on the real machine. This needs the PinMAME plugin; the B2S Server does
 not turn these reels.

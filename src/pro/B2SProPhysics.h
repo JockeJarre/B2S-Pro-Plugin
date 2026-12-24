@@ -109,6 +109,9 @@ private:
       int direction = 1, upSign = 1;
       float kickLastSpeed = 0.f;
       bool kickFired = false;
+      // Attached (joint) driver: its drawn pose on the previous step
+      bool hasDrawnPose = false;
+      float lastDrawnAngle = 0.f, lastHingeX = 0.f, lastHingeY = 0.f;
    };
    vector<StrikeLink> m_strikes;
    static StrikeShape MakeStrikeShape(const B2SBulb& pivot);
@@ -117,7 +120,8 @@ private:
 public:
    // PivotStrikeAngularDelta of shared/PhysicsBallState.vb
    static float PivotStrikeAngularDelta(const StrikeShape& driver, const ProRect& driverBounds, float driverAngle, float driverAngularVelocity,
-      const StrikeShape& target, const ProRect& targetBounds, float targetAngle, float targetAngularVelocity, float strengthPercent);
+      const StrikeShape& target, const ProRect& targetBounds, float targetAngle, float targetAngularVelocity, float strengthPercent,
+      float driverHingeVelocityX = 0.f, float driverHingeVelocityY = 0.f);
 
 private:
 

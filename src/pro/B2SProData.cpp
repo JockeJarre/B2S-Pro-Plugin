@@ -263,6 +263,9 @@ B2SProBulbData::B2SProBulbData(const tinyxml2::XMLElement& node)
    ReadFloat(node, "PivotPhysicsKnockdownAngle", pivotPhysicsKnockdownAngle);
    ReadInt(node, "PivotPhysicsKnockdownDuration", pivotPhysicsKnockdownDuration);
    ReadInt(node, "PivotPhysicsResetDelay", pivotPhysicsResetDelay);
+   ReadFloat(node, "PivotPhysicsBounce", pivotPhysicsBounce);
+   ReadFloat(node, "PivotPhysicsBounceForward", pivotPhysicsBounceForward);
+   ReadInt(node, "PivotPhysicsBounceTime", pivotPhysicsBounceTime);
    ReadFloat(node, "PivotX", externalPivotX);
    ReadFloat(node, "PivotY", externalPivotY);
    ReadFloat(node, "PivotTipX", externalPivotTipX);
@@ -273,6 +276,11 @@ B2SProBulbData::B2SProBulbData(const tinyxml2::XMLElement& node)
    pivotDownTrigger = ReadTrimmed(node, "PivotDownTrigger");
    pivotUpTrigger = ReadTrimmed(node, "PivotUpTrigger");
    pivotTriggerReverse = IsOne(node, "PivotTriggerReverse");
+   pivotStartUp = IsOne(node, "PivotStartUp");
+   pivotAttachTo = ReadTrimmed(node, "PivotAttachTo");
+   pivotPunch = IsOne(node, "PivotPunch") && !pivotAttachTo.empty();
+   ReadFloat(node, "PivotPunchX", pivotPunchX);
+   ReadFloat(node, "PivotPunchY", pivotPunchY);
    pivotWeight = IsOne(node, "PivotWeight");
    ReadFloat(node, "PivotWeightX", pivotWeightX);
    ReadFloat(node, "PivotWeightY", pivotWeightY);
@@ -582,6 +590,9 @@ B2SProBulbData::B2SProBulbData(const tinyxml2::XMLElement& node)
    pivotPhysicsKnockdownAngle = std::clamp(pivotPhysicsKnockdownAngle, -360.f, 360.f);
    pivotPhysicsKnockdownDuration = std::clamp(pivotPhysicsKnockdownDuration, 10, 5000);
    pivotPhysicsResetDelay = std::clamp(pivotPhysicsResetDelay, 0, 30000);
+   pivotPhysicsBounce = std::isnan(pivotPhysicsBounce) ? 0.f : std::clamp(pivotPhysicsBounce, 0.f, 90.f);
+   pivotPhysicsBounceForward = std::isnan(pivotPhysicsBounceForward) ? 0.f : std::clamp(pivotPhysicsBounceForward, 0.f, 90.f);
+   pivotPhysicsBounceTime = std::clamp(pivotPhysicsBounceTime, 20, 2000);
    const auto clampId = [&node](const char* attr, int& value)
    {
       if (Has(node, attr))

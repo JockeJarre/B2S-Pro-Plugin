@@ -117,10 +117,19 @@ struct ProMotion
    bool subEntry = false, subLaunch = false, subRemoval = false, subDrain = false, subRespawn = false;
 };
 
+class B2SBulb;
+
 // Runtime state of a B2S Pro bulb (render thread only), see pro/B2SProRuntime.cpp
 struct ProBulbRuntime
 {
    ProMotion motion;
+   // Attached to (joint): the pivot this one rides on (PivotAttachTo), nullptr = not attached
+   const B2SBulb* attachParent = nullptr;
+   // Leads: on every piece of a leading chain, the end piece that leads it (PivotPunch) and this
+   // piece's place in the chain (0 = first pivot); the end piece also holds the whole chain
+   const B2SBulb* leadEnd = nullptr;
+   int leadIndex = 0;
+   std::vector<const B2SBulb*> leadChain;
    // Native rotation and pivot pictures: their visibility and angle are owned by the B2S Pro runtime
    // (the reference routes their trigger to the rotation, not to the visibility)
    bool driven = false;
@@ -263,6 +272,9 @@ struct B2SProBulbData
    float pivotPhysicsKnockdownAngle = 90.f;
    int pivotPhysicsKnockdownDuration = 180;
    int pivotPhysicsResetDelay = 1000;
+   float pivotPhysicsBounceForward = 0.f;   // degrees it swings past rest first (0 = none)
+   int pivotPhysicsBounceTime = 80;   // ms of the forward swing (back hops take 3x)
+   float pivotPhysicsBounce = 0.f;   // knock down then reset: bounce degrees when it returns (0 = none)
    float pivotDownAngle = 0.f;
    float pivotUpAngle = -30.f;
    string pivotDownTrigger;
@@ -270,6 +282,10 @@ struct B2SProBulbData
    // Pivot-to-pivot strike: this pivot hits the named physics pivot (empty = off)
    // Counterweight of a free-spin physics pivot (normalized to the image, like pivotX/Y)
    bool pivotTriggerReverse = false; // Rest while the trigger is on, move while it is off
+   bool pivotStartUp = false; // "Start in up position": load at the up angle instead of the down angle
+   string pivotAttachTo; // Attached to (joint): name of the pivot this one rides on, empty = not attached
+   bool pivotPunch = false; // Fist leads: the fist (tip point) punches straight to pivotPunchX/Y (image fractions)
+   float pivotPunchX = 0.9f, pivotPunchY = 0.5f;
    bool pivotWeight = false;
    float pivotWeightX = 0.5f, pivotWeightY = 1.f, pivotWeightStrength = 50.f;
    string pivotStrikeTarget;

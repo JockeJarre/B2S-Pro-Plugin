@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <unordered_map>
 
 namespace B2S {
 
@@ -176,9 +177,11 @@ B2SProRuntime::B2SProRuntime(B2STable& table)
                rt.upAngle = pro.pivotUpAngle;
                rt.moveDuration = std::clamp(pro.pivotDuration, 10, 5000);
                rt.automaticOscillation = pro.pivotAutomaticOscillation || pro.pivotTriggerType == 4;
-               rt.angle = rt.automaticOscillation ? 0.f : pro.pivotDownAngle;
+               // "Start in up position" (PivotStartUp="1", written only when ticked): load at the up angle
+               rt.angle = rt.automaticOscillation ? 0.f : (pro.pivotStartUp ? pro.pivotUpAngle : pro.pivotDownAngle);
                // Reverse trigger: the pivot rests while its trigger is on and moves while it is off
-               rt.triggerReverse = pro.pivotTriggerReverse && pro.pivotTriggerType != 4;
+               // "Start in up position" is a turned-around flipper: rests up, moves down while the trigger is on
+               rt.triggerReverse = (pro.pivotTriggerReverse || pro.pivotStartUp) && pro.pivotTriggerType != 4;
                if (pro.pivotTriggerType == 4)
                   rt.startupPivot = true;
                else
@@ -196,6 +199,69 @@ B2SProRuntime::B2SProRuntime(B2STable& table)
             }
          }
       }
+
+   // Attached to (joint), B2SData.ResolvePivotAttachments: link each attached pivot to the pivot it
+   // rides on. A missing parent or a loop leaves it unattached; pivots without the attribute are untouched.
+   {
+      const auto lower = [](string s) {
+         const size_t first = s.find_first_not_of(" \t\r\n");
+         const size_t last = s.find_last_not_of(" \t\r\n");
+         s = first == string::npos ? string() : s.substr(first, last - first + 1);
+         std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+         return s;
+      };
+      std::unordered_map<string, B2SBulb*> pivotsByName;
+      for (auto* bulbs : { &table.m_backglassIlluminations, &table.m_dmdIlluminations })
+         for (auto& bulbPtr : *bulbs)
+            if (bulbPtr->m_pro && bulbPtr->m_pro->pivotAnimation && !lower(bulbPtr->m_pro->name).empty())
+               pivotsByName[lower(bulbPtr->m_pro->name)] = bulbPtr.get();
+      for (auto& [key, pivot] : pivotsByName)
+      {
+         const string parentName = lower(pivot->m_pro->pivotAttachTo);
+         if (parentName.empty())
+            continue;
+         const auto it = pivotsByName.find(parentName);
+         if (it == pivotsByName.end() || it->second == pivot)
+            continue;
+         bool loops = false;
+         const B2SBulb* walker = it->second;
+         for (int depth = 0; depth < 32 && walker != nullptr; ++depth)
+         {
+            if (walker == pivot) { loops = true; break; }
+            const auto next = pivotsByName.find(lower(walker->m_pro->pivotAttachTo));
+            walker = next == pivotsByName.end() ? nullptr : next->second;
+         }
+         if (loops)
+            continue;
+         pivot->m_pro->rt.attachParent = it->second;
+         // Drawn turned even when it has no trigger of its own and only follows the parent
+         pivot->m_pro->rt.pivotRotation = true;
+         pivot->m_pro->rt.nativeRotation = true;
+      }
+      // Leads (B2SData.ResolvePivotAttachments): an end piece (PivotPunch) leads its whole chain
+      for (auto& [key, leader] : pivotsByName)
+      {
+         if (!leader->m_pro->pivotPunch || leader->m_pro->rt.attachParent == nullptr || leader->m_pro->rt.leadEnd != nullptr)
+            continue;
+         std::vector<B2SBulb*> chain;
+         for (B2SBulb* walker = leader; walker != nullptr && chain.size() < 32;)
+         {
+            chain.insert(chain.begin(), walker);
+            if (walker->m_pro->rt.attachParent == nullptr)
+               break;
+            const auto next = pivotsByName.find(lower(walker->m_pro->pivotAttachTo));
+            walker = next == pivotsByName.end() ? nullptr : next->second;
+         }
+         if (std::any_of(chain.begin(), chain.end(), [](const B2SBulb* piece) { return piece->m_pro->rt.leadEnd != nullptr; }))
+            continue;
+         leader->m_pro->rt.leadChain.assign(chain.begin(), chain.end());
+         for (size_t index = 0; index < chain.size(); ++index)
+         {
+            chain[index]->m_pro->rt.leadEnd = leader;
+            chain[index]->m_pro->rt.leadIndex = static_cast<int>(index);
+         }
+      }
+   }
 
    // Motion paths, sequences and position grids (registered while loading, before the startup images)
    m_motion = std::make_unique<B2SProMotionSystem>(table);
